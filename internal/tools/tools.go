@@ -16,7 +16,7 @@ import (
 
 const (
 	Gremlins    = "github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0"
-	Gosec       = "github.com/securego/gosec/v2/cmd/gosec@v2.29.0"
+	Gosec       = "github.com/securego/gosec/v2/cmd/gosec@v2.30.0"
 	Govulncheck = "golang.org/x/vuln/cmd/govulncheck@v1.8.0"
 	Gitleaks    = "github.com/zricethezav/gitleaks/v8@v8.30.1"
 )
