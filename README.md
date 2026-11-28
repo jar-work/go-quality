@@ -231,6 +231,9 @@ Each of these happened while building the original scripts, and goquality now gu
 - **False 100%**: gremlins' `--test-cpu` reaches the test binary as an unknown flag, every run
   exits 2, and every mutant counts as killed. goquality never passes it.
 - **Thresholds ignored**: gremlins v0.6.0 exits 0 below its own thresholds. goquality enforces them.
+- **Mutants that do not compile count as killed**: gremlins v0.6.0 calls a mutant NOT VIABLE only
+  when `go test` exits 2; a build failure exits 1, so `"a: " - s` is KILLED. Efficacy can read a
+  little high where most mutants are string concatenations.
 - **Memory**: one gremlins worker per CPU, each compiling and testing, froze a 16 GB laptop.
   goquality defaults to 2 workers and `-p=2`.
 - **`--diff` that checks nothing**: gremlins v0.6.0 compares `git diff` paths (relative to the
