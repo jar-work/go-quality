@@ -3,6 +3,7 @@
 package mutation
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,9 +21,17 @@ import (
 	"github.com/jar-work/go-quality/internal/tools"
 )
 
+// Summary is the result of mutating one package: gremlins' counts and scores, plus what Run
+// found out about a diff.
 type Summary struct {
-	Killed, Lived, NotCovered, TimedOut int
-	Efficacy, MutantCoverage            float64 // percentages
+	Killed, Lived, NotCovered, TimedOut, NotViable, Skipped int
+	Efficacy, MutantCoverage                                float64 // percentages
+
+	// Unchanged: with a diff, nothing changed under the package since the ref, so gremlins did
+	// not run.
+	Unchanged bool
+	// Expected is how many mutants gremlins must create on the lines changed since the ref.
+	Expected int
 }
 
 // Empty reports a run that found no mutant at all, as when --diff selects no changed code.
@@ -30,11 +39,16 @@ func (s Summary) Empty() bool {
 	return s.Killed+s.Lived+s.NotCovered+s.TimedOut == 0
 }
 
+// Mutants counts the mutants gremlins created and did not skip.
+func (s Summary) Mutants() int {
+	return s.Killed + s.Lived + s.NotCovered + s.TimedOut + s.NotViable
+}
+
 // Options are settings of one invocation that do not come from .quality.yaml.
 type Options struct {
 	Diff        string        // mutate only the lines changed since this git ref
 	LockTimeout time.Duration // how long to wait for another run to finish; 0 waits forever
-	LockDir     string        // directory of the lock file; empty means lock.DefaultDir()
+	LockDir     string        // directory of the lock file; empty means the first usable of lock.Dirs()
 }
 
 // LockName is the machine-wide lock every mutation run takes, one package at a time.
@@ -49,72 +63,105 @@ const Taskpolicy = "/usr/sbin/taskpolicy"
 // how many packages go builds and tests at once.
 var Env = []string{"GOFLAGS=-count=1 -p=2"}
 
+// The machine Run adapts to; tests replace them.
+var (
+	goos            = runtime.GOOS
+	taskpolicyPath  = Taskpolicy
+	efficiencyCores = sysctlEfficiencyCores
+)
+
 // Run mutates pkg and returns gremlins' summary. Surviving mutants stream to out as they are
 // found. It first takes the machine-wide mutation lock, so runs from different sessions or
-// checkouts take turns package by package instead of overloading the machine. With
-// opts.Diff, a package with no change since that ref is not run at all and returns an empty
-// summary.
+// checkouts never overlap.
+//
+// With opts.Diff it refuses untracked Go files (gremlins cannot see them), does not run
+// gremlins on a package with no change since the ref (Summary.Unchanged), and records in
+// Summary.Expected how many mutants the changed lines must produce.
 func Run(dir string, cfg config.Mutation, pkg config.MutationPackage, opts Options, out io.Writer) (Summary, error) {
-	cmdDir, arg, env, err := Target(dir, pkg.Path, opts.Diff)
+	if out == nil {
+		out = io.Discard
+	}
+	cmdDir, arg, env, err := Target(dir, pkg.Path, opts.Diff, os.Environ())
 	if err != nil {
 		return Summary{}, err
 	}
+	var expected int
 	if opts.Diff != "" {
-		changed, err := Changed(cmdDir, opts.Diff)
-		if err != nil || !changed {
-			return Summary{}, err
+		var changed bool
+		if changed, expected, err = inspectDiff(cmdDir, opts.Diff, env); err != nil || !changed {
+			return Summary{Unchanged: err == nil}, err
 		}
+	}
+	_, statErr := os.Stat(taskpolicyPath)
+	name, args := Command(goos, statErr == nil, Args(cfg, arg, opts.Diff))
+	if name != "go" {
+		env = append(env, LowPriorityEnv(efficiencyCores(), os.Environ())...)
 	}
 	holder := lock.Holder{PID: os.Getpid(), Dir: dir, Package: pkg.Path}
 	if opts.Diff != "" {
 		holder.Package += " (diff " + opts.Diff + ")"
 	}
-	l, err := lock.Acquire(lock.Options{Dir: opts.LockDir, Name: LockName, Timeout: opts.LockTimeout, Out: out}, holder)
+	files, release, err := acquire(opts, holder, out)
 	if err != nil {
 		return Summary{}, err
 	}
-	defer l.Release()
-	_, statErr := os.Stat(Taskpolicy)
-	name, args := Command(runtime.GOOS, statErr == nil, Args(cfg, arg, opts.Diff))
+	defer release()
 	// gremlins inherits the locked file: if goquality dies, the lock stays held until gremlins
 	// and its test processes exit too.
-	output, _, err := execx.RunInheriting([]*os.File{l.File}, cmdDir, env, out, name, args...)
+	output, _, err := execx.RunInheriting(files, cmdDir, env, out, name, args...)
 	if err != nil {
 		return Summary{}, err
 	}
-	return ParseSummary(output)
+	s, err := ParseSummary(output)
+	s.Expected = expected
+	return s, err
 }
 
-// relativeDiff makes git print diff paths relative to the directory it runs in.
-var relativeDiff = []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=diff.relative", "GIT_CONFIG_VALUE_0=true"}
+// inspectDiff checks a package before gremlins runs on it with a diff: whether anything
+// changed, and how many mutants the changed lines must produce.
+func inspectDiff(pkgDir, ref string, env []string) (changed bool, expected int, err error) {
+	untracked, err := Untracked(pkgDir)
+	if err == nil && len(untracked) > 0 {
+		err = fmt.Errorf("untracked Go files %s: --diff cannot see them; git add them (git add -N is enough) or run without --diff",
+			strings.Join(untracked, ", "))
+	}
+	if err == nil {
+		changed, err = Changed(pkgDir, ref)
+	}
+	if err == nil && changed {
+		expected, err = Expected(pkgDir, ref, env)
+	}
+	return changed, expected, err
+}
+
+// acquire takes the mutation lock and returns the files gremlins must inherit to keep it.
+// Where no lock file can be created at all, it warns and runs unlocked rather than not at all.
+func acquire(opts Options, holder lock.Holder, out io.Writer) ([]*os.File, func(), error) {
+	l, err := lock.Acquire(lock.Options{Dir: opts.LockDir, Name: LockName, Timeout: opts.LockTimeout, Out: out}, holder)
+	if errors.Is(err, lock.ErrUnavailable) {
+		fmt.Fprintf(out, "warning: %v: running without the machine-wide mutation lock\n", err)
+		return nil, func() {}, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return []*os.File{l.File}, func() { _ = l.Release() }, nil
+}
 
 // Target returns the directory gremlins runs in, its package argument and the environment it
-// needs on top of the current one.
+// needs on top of environ, the current one.
 //
 // gremlins v0.6.0 matches the file names of `git diff` (relative to the repository root)
 // against file names relative to the mutated package, so with --diff on a package no mutant
 // ever matched: all were SKIPPED and the run passed. With a diff, gremlins therefore runs from
-// the package directory (where it runs git diff) with git's diff.relative set, so git prints
-// names relative to the package, and gets the package as an absolute path.
-func Target(dir, pkgPath, diff string) (cmdDir, arg string, env []string, err error) {
+// the package directory (where it runs git diff) with the git configuration in gitDiffConfig,
+// so git prints names relative to the package, and gets the package as an absolute path.
+func Target(dir, pkgPath, diff string, environ []string) (cmdDir, arg string, env []string, err error) {
 	if diff == "" {
-		return dir, pkgPath, Env, nil
+		return dir, pkgPath, slices.Clone(Env), nil
 	}
 	abs, err := filepath.Abs(filepath.Join(dir, pkgPath))
-	return abs, abs, append(slices.Clone(Env), relativeDiff...), err
-}
-
-// Changed reports whether git sees changes under pkgDir since the merge base with ref, as
-// gremlins --diff does. It matters because gremlins mutates every line when the diff is empty.
-func Changed(pkgDir, ref string) (bool, error) {
-	output, code, err := execx.Run(pkgDir, nil, nil, "git", "diff", "--merge-base", "--quiet", ref, "--", ".")
-	switch {
-	case err != nil:
-		return false, err
-	case code > 1:
-		return false, fmt.Errorf("git diff --merge-base %s failed: %s", ref, strings.TrimSpace(output))
-	}
-	return code == 1, nil
+	return abs, abs, append(slices.Clone(Env), gitConfigEnv(environ, gitDiffConfig)...), err
 }
 
 // Args are the arguments of `go` that run gremlins on path.
@@ -136,14 +183,40 @@ func Args(cfg config.Mutation, path, diff string) []string {
 // leaves the performance cores to the user.
 func Command(goos string, hasTaskpolicy bool, goArgs []string) (name string, args []string) {
 	if goos == "darwin" && hasTaskpolicy {
-		return Taskpolicy, append([]string{"-b", "go"}, goArgs...)
+		return taskpolicyPath, append([]string{"-b", "go"}, goArgs...)
 	}
 	return "go", goArgs
 }
 
+// LowPriorityEnv sizes Go's parallelism to the efficiency cores taskpolicy -b confines the run
+// to; Go would otherwise start one thread per core of the machine. It keeps a GOMAXPROCS the
+// user set, and does nothing when the number of efficiency cores is unknown.
+func LowPriorityEnv(eCores int, environ []string) []string {
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "GOMAXPROCS=") {
+			return nil
+		}
+	}
+	if eCores < 1 {
+		return nil
+	}
+	return []string{"GOMAXPROCS=" + strconv.Itoa(eCores)}
+}
+
+// sysctlEfficiencyCores reads the number of efficiency cores of an Apple silicon Mac, 0 if
+// unknown (an Intel Mac has no perflevel1).
+func sysctlEfficiencyCores() int {
+	output, code, err := execx.Run("", nil, nil, "sysctl", "-n", "hw.perflevel1.logicalcpu")
+	n, convErr := strconv.Atoi(strings.TrimSpace(output))
+	if err != nil || code != 0 || convErr != nil {
+		return 0
+	}
+	return n
+}
+
 var (
 	countsRe   = regexp.MustCompile(`Killed: (\d+), Lived: (\d+), Not covered: (\d+)`)
-	timedOutRe = regexp.MustCompile(`Timed out: (\d+)`)
+	timedOutRe = regexp.MustCompile(`Timed out: (\d+), Not viable: (\d+), Skipped: (\d+)`)
 	efficacyRe = regexp.MustCompile(`Test efficacy: ([\d.]+)%`)
 	mcoverRe   = regexp.MustCompile(`Mutator coverage: ([\d.]+)%`)
 )
@@ -161,6 +234,8 @@ func ParseSummary(output string) (Summary, error) {
 	s.Lived, _ = strconv.Atoi(counts[2])
 	s.NotCovered, _ = strconv.Atoi(counts[3])
 	s.TimedOut, _ = strconv.Atoi(timedOut[1])
+	s.NotViable, _ = strconv.Atoi(timedOut[2])
+	s.Skipped, _ = strconv.Atoi(timedOut[3])
 	s.Efficacy, _ = strconv.ParseFloat(efficacy[1], 64)
 	s.MutantCoverage, _ = strconv.ParseFloat(mcover[1], 64)
 	return s, nil
