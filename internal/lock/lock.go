@@ -19,6 +19,10 @@ import (
 // DirEnv overrides the directory of the lock file (os.UserCacheDir()/goquality by default).
 const DirEnv = "GOQUALITY_LOCK_DIR"
 
+// ErrUnavailable is returned when no lock file can be created at all, as in a sandbox with no
+// writable home or temporary directory. Callers may choose to run unlocked.
+var ErrUnavailable = errors.New("cannot create a lock file")
+
 // Holder describes the process that holds the lock.
 type Holder struct {
 	PID     int       `json:"pid"`
@@ -29,7 +33,7 @@ type Holder struct {
 
 // Options controls how Acquire waits.
 type Options struct {
-	Dir      string        // directory of the lock file; empty means DefaultDir()
+	Dir      string        // directory of the lock file; empty means the first usable of Dirs()
 	Name     string        // lock file name, e.g. "mutation.lock"
 	Timeout  time.Duration // how long to wait; 0 waits forever
 	Remind   time.Duration // how often to repeat the waiting message; 0 means a minute
@@ -49,16 +53,18 @@ type Lock struct {
 	info string
 }
 
-// DefaultDir is $GOQUALITY_LOCK_DIR, or goquality under the user's cache directory.
-func DefaultDir() (string, error) {
+// Dirs lists where the lock file may live, in order of preference: $GOQUALITY_LOCK_DIR alone
+// when set; otherwise goquality under the user's cache directory, then goquality-<uid> under
+// the temporary directory for systems with no usable home (CI containers, sandboxes).
+func Dirs() []string {
 	if dir := os.Getenv(DirEnv); dir != "" {
-		return dir, nil
+		return []string{dir}
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return "", fmt.Errorf("locating the lock directory (set %s): %w", DirEnv, err)
+	fallback := filepath.Join(os.TempDir(), fmt.Sprintf("goquality-%d", os.Getuid()))
+	if cache, err := os.UserCacheDir(); err == nil {
+		return []string{filepath.Join(cache, "goquality"), fallback}
 	}
-	return filepath.Join(cache, "goquality"), nil
+	return []string{fallback}
 }
 
 // Acquire takes the lock, waiting while another process holds it. While waiting it prints who
@@ -66,18 +72,11 @@ func DefaultDir() (string, error) {
 // it waited.
 func Acquire(opts Options, me Holder) (*Lock, error) {
 	opts = withDefaults(opts)
-	if opts.Dir == "" {
-		dir, err := DefaultDir()
-		if err != nil {
-			return nil, err
-		}
-		opts.Dir = dir
+	dirs := Dirs()
+	if opts.Dir != "" {
+		dirs = []string{opts.Dir}
 	}
-	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
-		return nil, err
-	}
-	path := filepath.Clean(filepath.Join(opts.Dir, opts.Name))
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	f, path, err := open(dirs, opts.Name, opts.Out)
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +89,27 @@ func Acquire(opts Options, me Holder) (*Lock, error) {
 	// The holder file only informs whoever waits next: failing to write it must not fail the run.
 	_ = writeHolder(l.info, me)
 	return l, nil
+}
+
+// open creates the lock file in the first directory where it can, saying so when it had to
+// skip one.
+func open(dirs []string, name string, out io.Writer) (*os.File, string, error) {
+	var errs []error
+	for _, dir := range dirs {
+		path := filepath.Clean(filepath.Join(dir, name))
+		err := os.MkdirAll(dir, 0o700)
+		if err == nil {
+			var f *os.File
+			if f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600); err == nil {
+				if len(errs) > 0 {
+					fmt.Fprintf(out, "lock: %v; using %s instead\n", errors.Join(errs...), path)
+				}
+				return f, path, nil
+			}
+		}
+		errs = append(errs, err)
+	}
+	return nil, "", fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(errs...))
 }
 
 func withDefaults(opts Options) Options {
@@ -174,6 +194,11 @@ func describe(lockPath string, now time.Time) string {
 	if err != nil || h.PID == 0 {
 		return "another process (no holder information)"
 	}
-	return fmt.Sprintf("pid %d (dir %s, package %s, since %s, %s ago)",
+	text := fmt.Sprintf("pid %d (dir %s, package %s, since %s, %s ago)",
 		h.PID, h.Dir, h.Package, h.Since.Format("15:04:05"), now.Sub(h.Since).Round(time.Second))
+	if !alive(h.PID) {
+		// The holder was killed, but gremlins and the tests it started inherited the lock.
+		text += "; that process has exited and processes it started (gremlins, go test) still hold the lock: see lsof " + lockPath
+	}
+	return text
 }

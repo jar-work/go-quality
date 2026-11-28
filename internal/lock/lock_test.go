@@ -118,7 +118,8 @@ func (c *fakeClock) Sleep(step time.Duration) { c.now = c.now.Add(step) }
 
 func TestWaitingRemindsAndTimesOut(t *testing.T) {
 	dir := t.TempDir()
-	holder, err := Acquire(opts(dir), Holder{PID: 777, Dir: "/work/a", Package: "./internal/a"})
+	me := os.Getpid()
+	holder, err := Acquire(opts(dir), Holder{PID: me, Dir: "/work/a", Package: "./internal/a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,16 +132,20 @@ func TestWaitingRemindsAndTimesOut(t *testing.T) {
 	o.Poll, o.Remind, o.Timeout = 30*time.Second, time.Minute, 150*time.Second
 	_, err = Acquire(o, Holder{PID: 1, Package: "./internal/b"})
 
-	if !errors.Is(err, ErrTimeout) || !strings.Contains(err.Error(), "after 2m30s: it is held by pid 777 (dir /work/a, package ./internal/a") {
+	pid := fmt.Sprintf("pid %d", me)
+	if !errors.Is(err, ErrTimeout) || !strings.Contains(err.Error(), "after 2m30s: it is held by "+pid+" (dir /work/a, package ./internal/a") {
 		t.Fatalf("err = %v", err)
 	}
 	text := out.String()
-	if n := strings.Count(text, "is held by pid 777"); n != 1 {
+	if n := strings.Count(text, "is held by "+pid); n != 1 {
 		t.Errorf("holder announced %d times, want once:\n%s", n, text)
 	}
+	if strings.Contains(text, "has exited") {
+		t.Errorf("a live holder is reported as exited:\n%s", text)
+	}
 	// Polled at 0s, 30s, ... 150s: reminders at 60s and 120s, timeout at 150s.
-	if !strings.Contains(text, "lock: still waiting after 1m0s; held by pid 777") ||
-		!strings.Contains(text, "lock: still waiting after 2m0s; held by pid 777") ||
+	if !strings.Contains(text, "lock: still waiting after 1m0s; held by "+pid) ||
+		!strings.Contains(text, "lock: still waiting after 2m0s; held by "+pid) ||
 		strings.Count(text, "still waiting") != 2 {
 		t.Errorf("reminders:\n%s", text)
 	}
@@ -229,15 +234,79 @@ func TestLockIsReleasedWhenTheHolderDies(t *testing.T) {
 	l.Release()
 }
 
-func TestDefaultDir(t *testing.T) {
+func TestDirs(t *testing.T) {
 	t.Setenv(DirEnv, "/somewhere/locks")
-	if dir, err := DefaultDir(); err != nil || dir != "/somewhere/locks" {
-		t.Errorf("with %s: %q, %v", DirEnv, dir, err)
+	if dirs := Dirs(); len(dirs) != 1 || dirs[0] != "/somewhere/locks" {
+		t.Errorf("with %s: %q", DirEnv, dirs)
 	}
 	t.Setenv(DirEnv, "")
 	cache, _ := os.UserCacheDir()
-	if dir, err := DefaultDir(); err != nil || dir != filepath.Join(cache, "goquality") {
-		t.Errorf("default: %q, %v", dir, err)
+	fallback := filepath.Join(os.TempDir(), fmt.Sprintf("goquality-%d", os.Getuid()))
+	if dirs := Dirs(); len(dirs) != 2 || dirs[0] != filepath.Join(cache, "goquality") || dirs[1] != fallback {
+		t.Errorf("default: %q", dirs)
+	}
+	// No home at all (CI containers, sandboxes): only the temporary directory is left.
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	if dirs := Dirs(); len(dirs) != 1 || dirs[0] != fallback {
+		t.Errorf("without HOME: %q", dirs)
+	}
+}
+
+func TestAcquireFallsBackToTheTempDir(t *testing.T) {
+	// A read-only home: the cache directory cannot be created.
+	home := filepath.Join(t.TempDir(), "home")
+	os.WriteFile(home, nil, 0o600) // a file where a directory is needed
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv(DirEnv, "")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+
+	var out bytes.Buffer
+	l, err := Acquire(Options{Name: "x.lock", Out: &out}, Holder{PID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	want := filepath.Join(tmp, fmt.Sprintf("goquality-%d", os.Getuid()), "x.lock")
+	if l.File.Name() != want || !strings.Contains(out.String(), "; using "+want+" instead") {
+		t.Errorf("lock at %s, output %q; want %s", l.File.Name(), out.String(), want)
+	}
+}
+
+func TestAcquireUnavailable(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(file, nil, 0o600)
+	o := opts(filepath.Join(file, "locks"))
+	if _, err := Acquire(o, Holder{}); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("err = %v, want ErrUnavailable", err)
+	}
+}
+
+// A killed goquality leaves its pid in the holder file while gremlins, which inherited the
+// lock, keeps running: the message must not send the user looking for a live process.
+func TestHolderThatExited(t *testing.T) {
+	dir := t.TempDir()
+	holder, err := Acquire(opts(dir), Holder{PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHolder(filepath.Join(dir, "mutation.lock.info"), Holder{PID: gone.Process.Pid, Package: "./p"}); err != nil {
+		t.Fatal(err)
+	}
+	o := opts(dir)
+	o.Timeout = 20 * time.Millisecond
+	_, err = Acquire(o, Holder{})
+	want := fmt.Sprintf("pid %d (dir , package ./p, since", gone.Process.Pid)
+	if err == nil || !strings.Contains(err.Error(), want) ||
+		!strings.Contains(err.Error(), "that process has exited and processes it started (gremlins, go test) still hold the lock: see lsof "+filepath.Join(dir, "mutation.lock")) {
+		t.Errorf("err = %v", err)
 	}
 }
 
