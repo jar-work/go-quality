@@ -110,11 +110,23 @@ func reportDiff(out io.Writer, s mutation.Summary, t mutationTarget, diff string
 		if t.reportOnly {
 			label = "warning:"
 		}
-		fmt.Fprintf(out, "   %s gremlins created %d of the %d mutants on the lines changed since %s: --diff did not reach the rest (or .gremlins.yaml disables default mutators); run without --diff\n",
+		fmt.Fprintf(out, "   %s gremlins created %d of the %d mutants on the lines changed since %s: --diff did not reach the rest, "+
+			"or a .gremlins.yaml disables default mutators or excludes files (exclude-files); run without --diff\n",
 			label, s.Mutants(), s.Expected, diff)
 		return false, !t.reportOnly
+	case s.Mutants() > s.Expected:
+		// Not a failure: a .gremlins.yaml may enable extra mutators. Mutating outside the diff
+		// costs time, but every mutant is still judged.
+		fmt.Fprintf(out, "   warning: gremlins created %d mutants where the lines changed since %s hold %d: "+
+			"a .gremlins.yaml enables extra mutators, or gremlins mutated outside the diff\n", s.Mutants(), diff, s.Expected)
+	}
+	switch {
 	case s.Empty() && s.Expected == 0:
 		fmt.Fprintf(out, "   no mutable code in the lines changed since %s: nothing to check\n", diff)
+		return true, false
+	case s.Empty() && s.NotViable > 0:
+		// "a: " + s, say: its only mutant (-) does not compile. No test can tell it apart.
+		fmt.Fprintf(out, "   the mutants on the lines changed since %s do not compile (not viable): nothing to check\n", diff)
 		return true, false
 	}
 	return false, false

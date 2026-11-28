@@ -145,6 +145,11 @@ func TestDiffOutcomes(t *testing.T) {
 		{"some missed", mutation.Summary{Killed: 3, NotViable: 1, Efficacy: 100, MutantCoverage: 100, Expected: 6}, "./internal/a", "   FAILED: gremlins created 4 of the 6 mutants", true},
 		{"all created", mutation.Summary{Killed: 3, NotViable: 1, Efficacy: 100, MutantCoverage: 100, Expected: 4}, "./internal/a", "Mutation: ok", false},
 		{"report only warns", mutation.Summary{Skipped: 6, Expected: 2}, "./other", "   warning: gremlins created 0 of the 2 mutants", false},
+		// "a: " + s: its one mutant does not compile, so there is nothing a test could catch.
+		{"only not viable", mutation.Summary{NotViable: 1, Skipped: 5, Expected: 1}, "./internal/a", "   the mutants on the lines changed since HEAD do not compile (not viable): nothing to check", false},
+		{"not viable and missed", mutation.Summary{NotViable: 1, Skipped: 5, Expected: 3}, "./internal/a", "   FAILED: gremlins created 1 of the 3 mutants", true},
+		{"more than expected warns", mutation.Summary{Killed: 5, Efficacy: 100, MutantCoverage: 100, Expected: 3}, "./internal/a",
+			"   warning: gremlins created 5 mutants where the lines changed since HEAD hold 3: a .gremlins.yaml enables extra mutators", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
