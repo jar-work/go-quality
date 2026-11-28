@@ -13,6 +13,12 @@ import (
 // also returned. A non-zero exit is reported through exitCode, not err; err is for failing to
 // start the command at all.
 func Run(dir string, env []string, out io.Writer, name string, args ...string) (output string, exitCode int, err error) {
+	return RunInheriting(nil, dir, env, out, name, args...)
+}
+
+// RunInheriting is Run with extra open files passed to the command (as descriptors 3, 4, ...).
+// A child that inherits a locked file keeps the lock held for as long as it runs.
+func RunInheriting(files []*os.File, dir string, env []string, out io.Writer, name string, args ...string) (output string, exitCode int, err error) {
 	var buf bytes.Buffer
 	w := io.Writer(&buf)
 	if out != nil {
@@ -23,6 +29,7 @@ func Run(dir string, env []string, out io.Writer, name string, args ...string) (
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout = w
 	cmd.Stderr = w
+	cmd.ExtraFiles = files
 	err = cmd.Run()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {

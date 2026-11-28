@@ -21,6 +21,40 @@ runs, in order:
 Each check also runs on its own: `goquality crap`, `goquality mutation`, ... Use
 `goquality check --skip mutation` for a fast local run and keep mutation for CI.
 
+## Mutation testing without freezing the machine
+
+Mutation testing builds and tests every mutant. Several runs at once (one per agent session, say)
+have frozen a 16 GB laptop, so `goquality mutation` (and `check`, which runs it) protects the
+machine:
+
+- **One run at a time, machine-wide.** Before each gremlins invocation (one per package),
+  goquality takes an exclusive `flock` on `mutation.lock` in the user's cache directory
+  (`~/Library/Caches/goquality` on macOS, `~/.cache/goquality` on Linux; `GOQUALITY_LOCK_DIR`
+  overrides it). Every session, directory and checkout uses the same lock, so two runs take turns
+  package by package. A waiting run prints who holds the lock (pid, directory, package, since
+  when), a reminder every minute, and how long it waited once it gets it. The kernel releases a
+  flock when its holder exits, even when killed, so there are no stale locks to clean up;
+  gremlins inherits the locked file, so the lock stays held while gremlins and its tests are
+  still running. `mutation.lock.info` next to it says who holds it and is informative only.
+- **`--lock-timeout <duration>`** (`30m`, `1h`...) gives up with an error after waiting that long.
+  The default, 0, waits as long as it takes.
+- **Background priority on macOS.** gremlins runs under `/usr/sbin/taskpolicy -b`: background QoS,
+  efficiency cores only and throttled I/O, inherited by the builds and tests it starts. A heavy
+  run is slower but the machine stays usable. Elsewhere, or without taskpolicy, it runs as before.
+- **Only what changed.** `--pkg <path>` (repeatable) mutates only those packages: a package in
+  `.quality.yaml` is judged against its thresholds; any other package is mutated in report-only
+  mode, which shows its scores but never fails. `--diff <ref>` (gremlins' `--diff`) mutates only
+  the lines changed since the merge base with a git ref, in the working tree. Untracked files are
+  not part of a git diff: `git add` new files first. A package with no change since the ref is
+  not run at all, and one where the change touched no mutable code passes.
+
+```
+goquality mutation --pkg ./internal/payments --diff origin/main
+```
+
+goquality still never passes `--test-cpu` (see the false 100% below) and always runs gremlins
+with `GOFLAGS=-count=1 -p=2`. There is no reason to call gremlins directly.
+
 ## Install
 
 goquality is a standalone binary. It is not added to your module's `go.mod`, so its own
@@ -155,6 +189,13 @@ Each of these happened while building the original scripts, and goquality now gu
 - **Thresholds ignored**: gremlins v0.6.0 exits 0 below its own thresholds. goquality enforces them.
 - **Memory**: one gremlins worker per CPU, each compiling and testing, froze a 16 GB laptop.
   goquality defaults to 2 workers and `-p=2`.
+- **`--diff` that checks nothing**: gremlins v0.6.0 compares `git diff` paths (relative to the
+  repository root) with paths relative to the mutated package, so on a package every mutant is
+  SKIPPED and the run passes; and with an empty diff it mutates everything. goquality runs it
+  from the package directory with git's `diff.relative`, and skips packages with no change.
+- **Concurrent runs**: several sessions mutating at once, some calling gremlins directly to target
+  their diff, froze the laptop again. goquality now holds a machine-wide lock per gremlins run,
+  runs it at background priority on macOS, and offers `--pkg` and `--diff`.
 - **Baselines that hide regressions**: regenerating a baseline from scratch lets an agent absorb
   a new problem. `--update-baseline` only shrinks.
 
@@ -168,6 +209,7 @@ Add this to the repository's `CLAUDE.md` (or equivalent):
 - If CRAP reports IMPROVED, run goquality's `crap --update-baseline` and commit the baseline with your change.
 - Never add entries or raise values in `quality/*-baseline.txt`, and never lower thresholds in `.quality.yaml`.
 - If mutation testing reports LIVED mutants in code you touched, write tests that kill them.
+- Never call gremlins directly: use `goquality mutation --pkg <path> --diff <ref>` to mutate only the packages and lines you changed. goquality runs one mutation at a time on the machine; if it says it is waiting for the lock, wait.
 - A gitleaks finding means a secret was committed: stop and tell the user. Do not baseline it.
 ```
 

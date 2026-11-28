@@ -7,7 +7,7 @@ arch:
     - package: '^{module}/internal/'
       deny: '^{module}/cmd/'
       reason: the engine does not depend on the CLI
-    - package: '^{module}/internal/(config|execx|tools)$'
+    - package: '^{module}/internal/(config|execx|tools|lock)$'
       deny: '^{module}/internal/(crap|mutation|arch|security|container)$'
       reason: shared building blocks do not depend on the checks
 

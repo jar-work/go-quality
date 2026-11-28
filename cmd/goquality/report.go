@@ -70,3 +70,23 @@ func reportMutation(out io.Writer, s mutation.Summary, pkg config.MutationPackag
 	}
 	return len(problems) > 0
 }
+
+// reportTarget judges one package's run. A run limited by --diff that found no mutant passes:
+// the change touched no mutable code in that package. A report-only package (not in
+// .quality.yaml) never fails; what would have failed it is shown as a warning.
+func reportTarget(out io.Writer, s mutation.Summary, t mutationTarget, diff string) bool {
+	if diff != "" && s.Empty() {
+		fmt.Fprintf(out, "   no mutants in the lines changed since %s: nothing to check\n", diff)
+		return false
+	}
+	if !t.reportOnly {
+		return reportMutation(out, s, t.pkg)
+	}
+	problems, _ := mutation.Evaluate(s, t.pkg)
+	for _, p := range problems {
+		fmt.Fprintln(out, "   warning:", p)
+	}
+	fmt.Fprintf(out, "   report only: efficacy %.2f%%, mutant coverage %.2f%% (killed %d, lived %d, not covered %d, timed out %d); add %s to %s to enforce thresholds\n",
+		s.Efficacy, s.MutantCoverage, s.Killed, s.Lived, s.NotCovered, s.TimedOut, t.pkg.Path, config.FileName)
+	return false
+}

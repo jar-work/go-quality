@@ -1,14 +1,19 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/jar-work/go-quality/internal/arch"
+	"github.com/jar-work/go-quality/internal/config"
 	"github.com/jar-work/go-quality/internal/container"
 	"github.com/jar-work/go-quality/internal/crap"
 	"github.com/jar-work/go-quality/internal/execx"
 	"github.com/jar-work/go-quality/internal/findings"
+	"github.com/jar-work/go-quality/internal/lock"
 	"github.com/jar-work/go-quality/internal/mutation"
 	"github.com/jar-work/go-quality/internal/security"
 	"github.com/jar-work/go-quality/internal/tools"
@@ -259,19 +264,81 @@ func (g *gate) specs() error {
 	return verdict(g.out, "Specs", code != 0)
 }
 
-func (g *gate) mutation() error {
-	if len(g.cfg.Mutation.Packages) == 0 {
+// runMutation runs gremlins on one package; tests replace it to see what would reach gremlins.
+var runMutation = mutation.Run
+
+// mutationTarget is a package to mutate. A package named with --pkg that is not in .quality.yaml
+// has no thresholds: its run is reported, not judged.
+type mutationTarget struct {
+	pkg        config.MutationPackage
+	reportOnly bool
+}
+
+// mutationTargets returns the configured packages, or only those named (by --pkg) when any are.
+func mutationTargets(cfg config.Mutation, module string, named []string) []mutationTarget {
+	if len(named) == 0 {
+		targets := make([]mutationTarget, len(cfg.Packages))
+		for i, p := range cfg.Packages {
+			targets[i] = mutationTarget{pkg: p}
+		}
+		return targets
+	}
+	var targets []mutationTarget
+	seen := map[string]bool{}
+	for _, name := range named {
+		path := packagePath(module, name)
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		t := mutationTarget{pkg: config.MutationPackage{Path: path}, reportOnly: true}
+		for _, p := range cfg.Packages {
+			if packagePath(module, p.Path) == path {
+				t = mutationTarget{pkg: p}
+			}
+		}
+		targets = append(targets, t)
+	}
+	return targets
+}
+
+// packagePath turns a directory or import path into the ./relative form gremlins and
+// .quality.yaml use: internal/a, ./internal/a/ and <module>/internal/a are all ./internal/a.
+func packagePath(module, name string) string {
+	name = filepath.ToSlash(name)
+	if name == module {
+		return "."
+	}
+	if rest, ok := strings.CutPrefix(name, module+"/"); ok {
+		name = rest
+	}
+	name = path.Clean(name)
+	if name == "." || strings.HasPrefix(name, "../") || strings.HasPrefix(name, "/") {
+		return name
+	}
+	return "./" + name
+}
+
+func (g *gate) mutation(named []string, opts mutation.Options) error {
+	targets := mutationTargets(g.cfg.Mutation, g.module, named)
+	if len(targets) == 0 {
 		fmt.Fprintln(g.out, "Mutation: no packages configured (skipped)")
 		return nil
 	}
 	failed := false
-	for _, pkg := range g.cfg.Mutation.Packages {
-		fmt.Fprintf(g.out, "-- %s (builds and tests every mutant, this takes a few minutes)\n", pkg.Path)
-		summary, err := mutation.Run(g.dir, g.cfg.Mutation, pkg, g.out)
-		if err != nil {
-			return fmt.Errorf("%s: %w", pkg.Path, err)
+	for _, t := range targets {
+		fmt.Fprintf(g.out, "-- %s (builds and tests every mutant, this takes a few minutes)\n", t.pkg.Path)
+		if t.reportOnly {
+			fmt.Fprintf(g.out, "   report only: %s is not in %s, so its thresholds are not enforced\n", t.pkg.Path, config.FileName)
 		}
-		failed = reportMutation(g.out, summary, pkg) || failed
+		summary, err := runMutation(g.dir, g.cfg.Mutation, t.pkg, opts, g.out)
+		if errors.Is(err, lock.ErrTimeout) {
+			return fmt.Errorf("%s: %w (run it again later, or raise --lock-timeout)", t.pkg.Path, err)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", t.pkg.Path, err)
+		}
+		failed = reportTarget(g.out, summary, t, opts.Diff) || failed
 	}
 	return verdict(g.out, "Mutation", failed)
 }
