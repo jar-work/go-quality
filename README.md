@@ -29,15 +29,16 @@ machine:
 
 - **One run at a time, machine-wide.** Before each gremlins invocation (one per package),
   goquality takes an exclusive `flock` on `mutation.lock` in the user's cache directory
-  (`~/Library/Caches/goquality` on macOS, `~/.cache/goquality` on Linux) and then on
-  `/tmp/goquality-<uid>/mutation.lock`, in that order (`GOQUALITY_LOCK_DIR` replaces both). Every
-  session, directory and checkout takes the same locks, so two gremlins runs never overlap. There is no queue, though: a run with several packages takes the lock again
+  (`~/Library/Caches/goquality` on macOS, `~/.cache/goquality` on Linux; `GOQUALITY_LOCK_DIR`
+  overrides it). Every session, directory and checkout uses the same lock, so two gremlins runs
+  never overlap. If the lock file cannot be created, mutation fails with an error saying so.
+  There is no queue, though: a run with several packages takes the lock again
   for its next package right after releasing it, so a waiting run usually waits until the other
   run's last package, not one package. A waiting run prints who holds the lock (pid, directory,
   package, since when), a reminder every minute, and how long it waited once it gets it.
   `mutation.lock.info` next to the lock says who holds it and is informative only.
 - **No stale locks, and none released early.** The kernel releases a flock when its holder
-  exits, even when killed, so there is nothing to clean up. gremlins inherits the locked files,
+  exits, even when killed, so there is nothing to clean up. gremlins inherits the locked file,
   so if goquality is killed the lock stays held until gremlins and the tests it started finish.
   The waiting message then says that the pid it shows has exited and that the processes it
   started still hold the lock; `lsof <lock file>` lists them. Should one of them hang (a test
@@ -55,13 +56,6 @@ machine:
   timeout also runs in the background, but I/O throttling varies with what you do meanwhile.
   A timed-out mutant counts as neither killed nor lived, so spurious timeouts inflate efficacy;
   raise `timeout-coefficient` if they appear.
-- **Sessions that cannot reach the cache directory** (no home directory, a read-only one, a
-  sandbox) still lock `/tmp/goquality-<uid>`, which every other run locks too, so they stay
-  serialized with them; the fixed order rules out deadlocks. An existing lock file in a directory
-  that cannot be written is locked read-only (flock does not need write access). goquality says
-  when it could not use a directory: a session that can reach neither directory is not
-  serialized with the others, and one that can reach no lock file at all runs unlocked with a
-  warning rather than not at all.
 - **Only what changed.** `--pkg <path>` (repeatable) mutates only those packages, named as a
   directory, an absolute path or an import path. A package in `.quality.yaml` is judged against
   its thresholds. Any other package is mutated in report-only mode, which shows its scores but

@@ -399,7 +399,7 @@ func TestRun(t *testing.T) {
 	}
 
 	// Another process holds the lock: Run gives up after the timeout and runs nothing.
-	held, err := lock.Acquire(lock.Options{Dirs: []string{opts.LockDir}, Name: LockName}, lock.Holder{PID: os.Getpid()})
+	held, err := lock.Acquire(lock.Options{Dir: opts.LockDir, Name: LockName}, lock.Holder{PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,19 +423,18 @@ func evalSymlinks(t *testing.T, path string) string {
 	return resolved
 }
 
-func TestRunWithoutAnyLockFile(t *testing.T) {
+// Without a lock file, Run fails rather than mutate unserialized.
+func TestRunWithoutALockFile(t *testing.T) {
 	record, _ := fakeBin(t)
 	machine(t, "linux", "/nonexistent", 0)
 	file := filepath.Join(t.TempDir(), "file")
 	writeFiles(t, filepath.Dir(file), map[string]string{"file": ""})
-	var out bytes.Buffer
-	s, err := Run(t.TempDir(), config.Mutation{Workers: 1}, config.MutationPackage{Path: "./p"}, Options{LockDir: filepath.Join(file, "locks")}, &out)
-	if err != nil || s.Killed != 3 {
-		t.Fatalf("Run = %+v, %v", s, err)
+	_, err := Run(t.TempDir(), config.Mutation{Workers: 1}, config.MutationPackage{Path: "./p"}, Options{LockDir: filepath.Join(file, "locks")}, nil)
+	if err == nil || !strings.Contains(err.Error(), "cannot create the lock file") {
+		t.Errorf("err = %v", err)
 	}
-	got, _ := os.ReadFile(record)
-	if !strings.Contains(out.String(), "running without the machine-wide mutation lock") || strings.Contains(string(got), "lock inherited") {
-		t.Errorf("output %q, record %q", out.String(), got)
+	if _, err := os.Stat(record); err == nil {
+		t.Error("gremlins ran without the lock")
 	}
 }
 
@@ -526,7 +525,7 @@ func TestLockOutlivesAKilledRun(t *testing.T) {
 
 	child.Process.Signal(syscall.SIGKILL)
 	child.Wait()
-	o := lock.Options{Dirs: []string{lockDir}, Name: LockName, Timeout: 200 * time.Millisecond}
+	o := lock.Options{Dir: lockDir, Name: LockName, Timeout: 200 * time.Millisecond}
 	if _, err := lock.Acquire(o, lock.Holder{}); !errors.Is(err, lock.ErrTimeout) {
 		t.Fatalf("the lock was free while the killed run's gremlins still ran: %v", err)
 	}
@@ -580,7 +579,7 @@ func TestDiffIsCheckedAfterTheWait(t *testing.T) {
 	repo := newRepo(t, map[string]string{"p/p.go": before})
 	writeFiles(t, repo, map[string]string{"p/p.go": after})
 	lockDir := t.TempDir()
-	held, err := lock.Acquire(lock.Options{Dirs: []string{lockDir}, Name: LockName}, lock.Holder{PID: os.Getpid()})
+	held, err := lock.Acquire(lock.Options{Dir: lockDir, Name: LockName}, lock.Holder{PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)
 	}

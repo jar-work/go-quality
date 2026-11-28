@@ -3,7 +3,6 @@
 package mutation
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -48,7 +47,7 @@ func (s Summary) Mutants() int {
 type Options struct {
 	Diff        string        // mutate only the lines changed since this git ref
 	LockTimeout time.Duration // how long to wait for another run to finish; 0 waits forever
-	LockDir     string        // directory of the lock file; empty means every usable one of lock.Dirs()
+	LockDir     string        // directory of the lock file; empty means lock.DefaultDir()
 }
 
 // LockName is the machine-wide lock every mutation run takes, one package at a time.
@@ -165,21 +164,12 @@ func prepareDiff(pkgDir, ref string, env []string) (expected int, withGit []stri
 }
 
 // acquire takes the mutation lock and returns the files gremlins must inherit to keep it.
-// Where no lock file can be created at all, it warns and runs unlocked rather than not at all.
 func acquire(opts Options, holder lock.Holder, out io.Writer) ([]*os.File, func(), error) {
-	lockOpts := lock.Options{Name: LockName, Timeout: opts.LockTimeout, Out: out}
-	if opts.LockDir != "" {
-		lockOpts.Dirs = []string{opts.LockDir}
-	}
-	l, err := lock.Acquire(lockOpts, holder)
-	if errors.Is(err, lock.ErrUnavailable) {
-		fmt.Fprintf(out, "warning: %v: running without the machine-wide mutation lock\n", err)
-		return nil, func() {}, nil
-	}
+	l, err := lock.Acquire(lock.Options{Dir: opts.LockDir, Name: LockName, Timeout: opts.LockTimeout, Out: out}, holder)
 	if err != nil {
 		return nil, nil, err
 	}
-	return l.Files, func() { _ = l.Release() }, nil
+	return []*os.File{l.File}, func() { _ = l.Release() }, nil
 }
 
 // Target returns the directory gremlins runs in and its package argument.
