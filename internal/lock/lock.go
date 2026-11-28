@@ -13,6 +13,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 )
 
@@ -33,7 +35,7 @@ type Holder struct {
 
 // Options controls how Acquire waits.
 type Options struct {
-	Dir      string        // directory of the lock file; empty means the first usable of Dirs()
+	Dirs     []string      // directories of the lock files, in locking order; empty means Dirs()
 	Name     string        // lock file name, e.g. "mutation.lock"
 	Timeout  time.Duration // how long to wait; 0 waits forever
 	Remind   time.Duration // how often to repeat the waiting message; 0 means a minute
@@ -46,21 +48,32 @@ type Options struct {
 // ErrTimeout is returned when Options.Timeout passes before the lock is free.
 var ErrTimeout = errors.New("timed out waiting for the lock")
 
-// Lock is a held lock. File is the locked file: a child process that inherits it keeps the lock
-// held until it exits too.
+// Lock is a held lock. Files are the locked files: a child process that inherits them keeps
+// the lock held until it exits too.
 type Lock struct {
-	File *os.File
-	info string
+	Files []*os.File
 }
 
-// Dirs lists where the lock file may live, in order of preference: $GOQUALITY_LOCK_DIR alone
-// when set; otherwise goquality under the user's cache directory, then goquality-<uid> under
-// the temporary directory for systems with no usable home (CI containers, sandboxes).
+// fallbackRoot holds the lock directory every process of the user can reach, whatever its home
+// or $TMPDIR (which a sandbox may set per session). Tests replace it.
+var fallbackRoot = func() string {
+	if runtime.GOOS == "windows" {
+		return os.TempDir()
+	}
+	return "/tmp"
+}
+
+// Dirs lists the lock directories, in locking order: $GOQUALITY_LOCK_DIR alone when set;
+// otherwise goquality under the user's cache directory, then /tmp/goquality-<uid>.
+//
+// A run locks every one it can open. A process that cannot use the cache directory (no home,
+// a read-only one, a sandbox) still meets every other run at the /tmp lock, and the fixed order
+// rules out deadlocks: nobody holds the /tmp lock while waiting for the cache one.
 func Dirs() []string {
 	if dir := os.Getenv(DirEnv); dir != "" {
 		return []string{dir}
 	}
-	fallback := filepath.Join(os.TempDir(), fmt.Sprintf("goquality-%d", os.Getuid()))
+	fallback := filepath.Join(fallbackRoot(), fmt.Sprintf("goquality-%d", os.Getuid()))
 	if cache, err := os.UserCacheDir(); err == nil {
 		return []string{filepath.Join(cache, "goquality"), fallback}
 	}
@@ -72,44 +85,74 @@ func Dirs() []string {
 // it waited.
 func Acquire(opts Options, me Holder) (*Lock, error) {
 	opts = withDefaults(opts)
-	dirs := Dirs()
-	if opts.Dir != "" {
-		dirs = []string{opts.Dir}
+	dirs := opts.Dirs
+	if len(dirs) == 0 {
+		dirs = Dirs()
 	}
-	f, path, err := open(dirs, opts.Name, opts.Out)
+	files, paths, err := open(dirs, opts.Name, opts.Out)
 	if err != nil {
 		return nil, err
 	}
-	l := &Lock{File: f, info: path + ".info"}
-	if err := l.wait(opts, path); err != nil {
-		_ = f.Close()
-		return nil, err
+	l := &Lock{Files: files}
+	start := opts.Now()
+	waited := false
+	for i, f := range files {
+		w, err := wait(opts, f, paths[i], start)
+		if err != nil {
+			_ = l.Release()
+			return nil, err
+		}
+		waited = waited || w
+	}
+	if waited {
+		fmt.Fprintf(opts.Out, "lock: acquired %s after waiting %s\n", strings.Join(paths, " and "), opts.Now().Sub(start).Round(time.Second))
 	}
 	me.Since = opts.Now()
-	// The holder file only informs whoever waits next: failing to write it must not fail the run.
-	_ = writeHolder(l.info, me)
+	for _, path := range paths {
+		// The holder file only informs whoever waits next: failing to write it (a read-only
+		// directory) must not fail the run.
+		_ = writeHolder(path+".info", me)
+	}
 	return l, nil
 }
 
-// open creates the lock file in the first directory where it can, saying so when it had to
-// skip one.
-func open(dirs []string, name string, out io.Writer) (*os.File, string, error) {
+// open opens the lock file in every directory it can, read-only where it exists but cannot be
+// written (flock does not need write access), and says which ones it could not use.
+func open(dirs []string, name string, out io.Writer) ([]*os.File, []string, error) {
+	var files []*os.File
+	var paths []string
 	var errs []error
 	for _, dir := range dirs {
 		path := filepath.Clean(filepath.Join(dir, name))
-		err := os.MkdirAll(dir, 0o700)
-		if err == nil {
-			var f *os.File
-			if f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600); err == nil {
-				if len(errs) > 0 {
-					fmt.Fprintf(out, "lock: %v; using %s instead\n", errors.Join(errs...), path)
-				}
-				return f, path, nil
-			}
+		f, err := openFile(dir, path)
+		if err != nil {
+			errs = append(errs, err)
+			continue
 		}
-		errs = append(errs, err)
+		files, paths = append(files, f), append(paths, path)
 	}
-	return nil, "", fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(errs...))
+	if len(files) == 0 {
+		return nil, nil, fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(errs...))
+	}
+	if len(errs) > 0 {
+		fmt.Fprintf(out, "lock: %v; locking only %s, so this run is serialized only with runs that lock it too\n",
+			errors.Join(errs...), strings.Join(paths, " and "))
+	}
+	return files, paths, nil
+}
+
+func openFile(dir, path string) (*os.File, error) {
+	err := os.MkdirAll(dir, 0o700)
+	if err == nil {
+		var f *os.File
+		if f, err = os.OpenFile(filepath.Clean(path), os.O_RDWR|os.O_CREATE, 0o600); err == nil {
+			return f, nil
+		}
+	}
+	if f, roErr := os.Open(filepath.Clean(path)); roErr == nil {
+		return f, nil
+	}
+	return nil, err
 }
 
 func withDefaults(opts Options) Options {
@@ -131,27 +174,25 @@ func withDefaults(opts Options) Options {
 	return opts
 }
 
-// wait retries a non-blocking flock until it succeeds, reporting progress to opts.Out.
-func (l *Lock) wait(opts Options, path string) error {
-	start := opts.Now()
-	lastNote := start
+// wait retries a non-blocking flock on f until it succeeds, reporting progress to opts.Out.
+// The timeout counts from start, when Acquire began, across all the files.
+// It reports whether it had to wait.
+func wait(opts Options, f *os.File, path string, start time.Time) (bool, error) {
+	lastNote := opts.Now()
 	for waited := false; ; waited = true {
-		ok, err := tryLock(l.File)
+		ok, err := tryLock(f)
 		if err != nil {
-			return err
+			return waited, err
 		}
 		elapsed := opts.Now().Sub(start)
 		switch {
-		case ok && waited:
-			fmt.Fprintf(opts.Out, "lock: acquired %s after waiting %s\n", path, elapsed.Round(time.Second))
-			return nil
 		case ok:
-			return nil
+			return waited, nil
 		case !waited:
 			fmt.Fprintf(opts.Out, "lock: %s is held by %s; waiting for it (one mutation run at a time on this machine)\n",
 				path, describe(path, opts.Now()))
 		case opts.Timeout > 0 && elapsed >= opts.Timeout:
-			return fmt.Errorf("%w %s after %s: it is held by %s", ErrTimeout, path, opts.Timeout, describe(path, opts.Now()))
+			return waited, fmt.Errorf("%w %s after %s: it is held by %s", ErrTimeout, path, opts.Timeout, describe(path, opts.Now()))
 		case opts.Now().Sub(lastNote) >= opts.Remind:
 			lastNote = opts.Now()
 			fmt.Fprintf(opts.Out, "lock: still waiting after %s; held by %s\n", elapsed.Round(time.Second), describe(path, opts.Now()))
@@ -160,9 +201,13 @@ func (l *Lock) wait(opts Options, path string) error {
 	}
 }
 
-// Release frees the lock. A child that inherited the file keeps it held until it exits.
+// Release frees the lock. A child that inherited the files keeps it held until it exits.
 func (l *Lock) Release() error {
-	return l.File.Close()
+	var errs []error
+	for _, f := range l.Files {
+		errs = append(errs, f.Close())
+	}
+	return errors.Join(errs...)
 }
 
 // writeHolder replaces the holder file atomically, so a waiting process never reads half of it.

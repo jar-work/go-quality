@@ -36,7 +36,7 @@ func (b *syncBuffer) String() string {
 }
 
 func opts(dir string) Options {
-	return Options{Dir: dir, Name: "mutation.lock", Poll: 5 * time.Millisecond}
+	return Options{Dirs: []string{dir}, Name: "mutation.lock", Poll: 5 * time.Millisecond}
 }
 
 func TestSecondAcquireWaitsForTheFirst(t *testing.T) {
@@ -104,7 +104,7 @@ func TestAcquireWithoutContentionIsSilent(t *testing.T) {
 	if out.Len() != 0 {
 		t.Errorf("printed without waiting: %q", out.String())
 	}
-	h, err := ReadHolder(filepath.Join(o.Dir, o.Name))
+	h, err := ReadHolder(filepath.Join(o.Dirs[0], o.Name))
 	if err != nil || h != (Holder{PID: 42, Dir: "/w", Package: "./p", Since: now}) {
 		t.Errorf("holder = %+v, %v", h, err)
 	}
@@ -234,45 +234,118 @@ func TestLockIsReleasedWhenTheHolderDies(t *testing.T) {
 	l.Release()
 }
 
+// fallback replaces /tmp, the root of the lock directory every process can reach.
+func fallback(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	prev := fallbackRoot
+	fallbackRoot = func() string { return root }
+	t.Cleanup(func() { fallbackRoot = prev })
+	return filepath.Join(root, fmt.Sprintf("goquality-%d", os.Getuid()))
+}
+
 func TestDirs(t *testing.T) {
+	if fallbackRoot() != "/tmp" {
+		t.Errorf("fallback root = %s: it must not depend on $TMPDIR, which sandboxes set per session", fallbackRoot())
+	}
 	t.Setenv(DirEnv, "/somewhere/locks")
 	if dirs := Dirs(); len(dirs) != 1 || dirs[0] != "/somewhere/locks" {
 		t.Errorf("with %s: %q", DirEnv, dirs)
 	}
 	t.Setenv(DirEnv, "")
+	t.Setenv("TMPDIR", t.TempDir())
+	shared := fmt.Sprintf("/tmp/goquality-%d", os.Getuid())
 	cache, _ := os.UserCacheDir()
-	fallback := filepath.Join(os.TempDir(), fmt.Sprintf("goquality-%d", os.Getuid()))
-	if dirs := Dirs(); len(dirs) != 2 || dirs[0] != filepath.Join(cache, "goquality") || dirs[1] != fallback {
+	if dirs := Dirs(); len(dirs) != 2 || dirs[0] != filepath.Join(cache, "goquality") || dirs[1] != shared {
 		t.Errorf("default: %q", dirs)
 	}
-	// No home at all (CI containers, sandboxes): only the temporary directory is left.
+	// No home at all (CI containers, sandboxes): only the shared directory is left.
 	t.Setenv("HOME", "")
 	t.Setenv("XDG_CACHE_HOME", "")
-	if dirs := Dirs(); len(dirs) != 1 || dirs[0] != fallback {
+	if dirs := Dirs(); len(dirs) != 1 || dirs[0] != shared {
 		t.Errorf("without HOME: %q", dirs)
 	}
 }
 
-func TestAcquireFallsBackToTheTempDir(t *testing.T) {
-	// A read-only home: the cache directory cannot be created.
-	home := filepath.Join(t.TempDir(), "home")
-	os.WriteFile(home, nil, 0o600) // a file where a directory is needed
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+func TestAcquireLocksEveryReachableDir(t *testing.T) {
+	shared := fallback(t)
 	t.Setenv(DirEnv, "")
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cache, _ := os.UserCacheDir()
 
+	l, err := Acquire(Options{Name: "x.lock"}, Holder{PID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Files) != 2 || l.Files[0].Name() != filepath.Join(cache, "goquality", "x.lock") || l.Files[1].Name() != filepath.Join(shared, "x.lock") {
+		t.Errorf("locked %v", l.Files)
+	}
+	l.Release()
+
+	// A home where the cache directory cannot be created: only the shared lock, and it says so.
+	broken := filepath.Join(t.TempDir(), "home")
+	os.WriteFile(broken, nil, 0o600) // a file where a directory is needed
+	t.Setenv("HOME", broken)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(broken, "cache"))
 	var out bytes.Buffer
-	l, err := Acquire(Options{Name: "x.lock", Out: &out}, Holder{PID: 1})
+	l, err = Acquire(Options{Name: "x.lock", Out: &out}, Holder{PID: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer l.Release()
-	want := filepath.Join(tmp, fmt.Sprintf("goquality-%d", os.Getuid()), "x.lock")
-	if l.File.Name() != want || !strings.Contains(out.String(), "; using "+want+" instead") {
-		t.Errorf("lock at %s, output %q; want %s", l.File.Name(), out.String(), want)
+	want := filepath.Join(shared, "x.lock")
+	if len(l.Files) != 1 || l.Files[0].Name() != want || !strings.Contains(out.String(), "; locking only "+want+", so this run is serialized only with runs that lock it too") {
+		t.Errorf("locked %v, output %q", l.Files, out.String())
 	}
+}
+
+// A session that can only reach the shared directory (a sandbox) and a normal one that locks
+// both still exclude each other, whichever starts first.
+func TestSessionsWithDifferentDirsStillSerialize(t *testing.T) {
+	cache, shared := t.TempDir(), t.TempDir()
+	both := Options{Dirs: []string{cache, shared}, Name: "m.lock", Poll: 5 * time.Millisecond, Timeout: 50 * time.Millisecond}
+	sandboxed := Options{Dirs: []string{shared}, Name: "m.lock", Poll: 5 * time.Millisecond, Timeout: 50 * time.Millisecond}
+	for _, order := range [][2]Options{{both, sandboxed}, {sandboxed, both}} {
+		first, err := Acquire(order[0], Holder{PID: os.Getpid()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Acquire(order[1], Holder{PID: os.Getpid()}); !errors.Is(err, ErrTimeout) {
+			t.Errorf("%v then %v: second acquired while the first held the lock (%v)", order[0].Dirs, order[1].Dirs, err)
+		}
+		first.Release()
+		second, err := Acquire(order[1], Holder{PID: os.Getpid()})
+		if err != nil {
+			t.Fatalf("after release: %v", err)
+		}
+		second.Release()
+	}
+}
+
+// An existing lock file in a directory the process cannot write (a read-only home) is still
+// locked, read-only: flock does not need write access.
+func TestReadOnlyLockFileStillLocks(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Acquire(opts(dir), Holder{PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(filepath.Join(dir, "mutation.lock"), 0o400)
+	os.Chmod(dir, 0o500)
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	o := opts(dir)
+	o.Timeout = 50 * time.Millisecond
+	if _, err := Acquire(o, Holder{}); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("read-only open did not wait for the holder: %v", err)
+	}
+	first.Release()
+	l, err := Acquire(o, Holder{})
+	if err != nil {
+		t.Fatalf("read-only lock after release: %v", err)
+	}
+	l.Release()
 }
 
 func TestAcquireUnavailable(t *testing.T) {
@@ -318,7 +391,7 @@ func TestAcquireUsesDefaultDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Release()
-	if _, err := os.Stat(filepath.Join(dir, "x.lock")); err != nil {
-		t.Error(err)
+	if _, err := os.Stat(filepath.Join(dir, "x.lock")); err != nil || len(l.Files) != 1 {
+		t.Errorf("%v, files %v", err, l.Files)
 	}
 }

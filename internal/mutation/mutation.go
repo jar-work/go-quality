@@ -48,7 +48,7 @@ func (s Summary) Mutants() int {
 type Options struct {
 	Diff        string        // mutate only the lines changed since this git ref
 	LockTimeout time.Duration // how long to wait for another run to finish; 0 waits forever
-	LockDir     string        // directory of the lock file; empty means the first usable of lock.Dirs()
+	LockDir     string        // directory of the lock file; empty means every usable one of lock.Dirs()
 }
 
 // LockName is the machine-wide lock every mutation run takes, one package at a time.
@@ -81,17 +81,19 @@ func Run(dir string, cfg config.Mutation, pkg config.MutationPackage, opts Optio
 	if out == nil {
 		out = io.Discard
 	}
-	cmdDir, arg, env, err := Target(dir, pkg.Path, opts.Diff, os.Environ())
+	cmdDir, arg, err := Target(dir, pkg.Path, opts.Diff)
 	if err != nil {
 		return Summary{}, err
 	}
-	var expected int
 	if opts.Diff != "" {
-		var changed bool
-		if changed, expected, err = inspectDiff(cmdDir, opts.Diff, env); err != nil || !changed {
+		// Before waiting for the lock: fail fast on untracked files, and do not wait at all
+		// for a package with nothing to mutate.
+		changed, err := checkDiff(cmdDir, opts.Diff)
+		if err != nil || !changed {
 			return Summary{Unchanged: err == nil}, err
 		}
 	}
+	env := slices.Clone(Env)
 	_, statErr := os.Stat(taskpolicyPath)
 	name, args := Command(goos, statErr == nil, Args(cfg, arg, opts.Diff))
 	if name != "go" {
@@ -106,7 +108,16 @@ func Run(dir string, cfg config.Mutation, pkg config.MutationPackage, opts Optio
 		return Summary{}, err
 	}
 	defer release()
-	// gremlins inherits the locked file: if goquality dies, the lock stays held until gremlins
+	var expected int
+	if opts.Diff != "" {
+		// After the wait, which may be long: the tree gremlins mutates is the one checked.
+		var cleanup func()
+		if expected, env, cleanup, err = prepareDiff(cmdDir, opts.Diff, env); err != nil {
+			return Summary{}, err
+		}
+		defer cleanup()
+	}
+	// gremlins inherits the locked files: if goquality dies, the lock stays held until gremlins
 	// and its test processes exit too.
 	output, _, err := execx.RunInheriting(files, cmdDir, env, out, name, args...)
 	if err != nil {
@@ -117,27 +128,50 @@ func Run(dir string, cfg config.Mutation, pkg config.MutationPackage, opts Optio
 	return s, err
 }
 
-// inspectDiff checks a package before gremlins runs on it with a diff: whether anything
-// changed, and how many mutants the changed lines must produce.
-func inspectDiff(pkgDir, ref string, env []string) (changed bool, expected int, err error) {
+// checkDiff refuses untracked Go files under pkgDir and reports whether anything changed there
+// since ref.
+func checkDiff(pkgDir, ref string) (bool, error) {
 	untracked, err := Untracked(pkgDir)
 	if err == nil && len(untracked) > 0 {
 		err = fmt.Errorf("untracked Go files %s: --diff cannot see them; git add them (git add -N is enough) or run without --diff",
 			strings.Join(untracked, ", "))
 	}
+	if err != nil {
+		return false, err
+	}
+	return Changed(pkgDir, ref)
+}
+
+// prepareDiff checks the package again, counts the mutants its changed lines must produce, and
+// returns gremlins' environment with the git wrapper first on PATH.
+func prepareDiff(pkgDir, ref string, env []string) (expected int, withGit []string, cleanup func(), err error) {
+	if _, err = checkDiff(pkgDir, ref); err != nil {
+		return 0, nil, nil, err
+	}
+	if expected, err = Expected(pkgDir, ref, gitEnv(os.Environ())); err != nil {
+		return 0, nil, nil, err
+	}
+	wrapperDir, err := os.MkdirTemp("", "goquality-git-")
 	if err == nil {
-		changed, err = Changed(pkgDir, ref)
+		err = writeGitWrapper(wrapperDir, ref, os.Environ())
 	}
-	if err == nil && changed {
-		expected, err = Expected(pkgDir, ref, env)
+	cleanup = func() { _ = os.RemoveAll(wrapperDir) }
+	if err != nil {
+		cleanup()
+		return 0, nil, nil, err
 	}
-	return changed, expected, err
+	path := "PATH=" + wrapperDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	return expected, append(env, path), cleanup, nil
 }
 
 // acquire takes the mutation lock and returns the files gremlins must inherit to keep it.
 // Where no lock file can be created at all, it warns and runs unlocked rather than not at all.
 func acquire(opts Options, holder lock.Holder, out io.Writer) ([]*os.File, func(), error) {
-	l, err := lock.Acquire(lock.Options{Dir: opts.LockDir, Name: LockName, Timeout: opts.LockTimeout, Out: out}, holder)
+	lockOpts := lock.Options{Name: LockName, Timeout: opts.LockTimeout, Out: out}
+	if opts.LockDir != "" {
+		lockOpts.Dirs = []string{opts.LockDir}
+	}
+	l, err := lock.Acquire(lockOpts, holder)
 	if errors.Is(err, lock.ErrUnavailable) {
 		fmt.Fprintf(out, "warning: %v: running without the machine-wide mutation lock\n", err)
 		return nil, func() {}, nil
@@ -145,23 +179,23 @@ func acquire(opts Options, holder lock.Holder, out io.Writer) ([]*os.File, func(
 	if err != nil {
 		return nil, nil, err
 	}
-	return []*os.File{l.File}, func() { _ = l.Release() }, nil
+	return l.Files, func() { _ = l.Release() }, nil
 }
 
-// Target returns the directory gremlins runs in, its package argument and the environment it
-// needs on top of environ, the current one.
+// Target returns the directory gremlins runs in and its package argument.
 //
 // gremlins v0.6.0 matches the file names of `git diff` (relative to the repository root)
 // against file names relative to the mutated package, so with --diff on a package no mutant
 // ever matched: all were SKIPPED and the run passed. With a diff, gremlins therefore runs from
-// the package directory (where it runs git diff) with the git configuration in gitDiffConfig,
-// so git prints names relative to the package, and gets the package as an absolute path.
-func Target(dir, pkgPath, diff string, environ []string) (cmdDir, arg string, env []string, err error) {
+// the package directory (where it runs git diff), gets the package as an absolute path, and
+// finds first on its PATH a git wrapper that makes that diff relative to the package (see
+// writeGitWrapper).
+func Target(dir, pkgPath, diff string) (cmdDir, arg string, err error) {
 	if diff == "" {
-		return dir, pkgPath, slices.Clone(Env), nil
+		return dir, pkgPath, nil
 	}
 	abs, err := filepath.Abs(filepath.Join(dir, pkgPath))
-	return abs, abs, append(slices.Clone(Env), gitConfigEnv(environ, gitDiffConfig)...), err
+	return abs, abs, err
 }
 
 // Args are the arguments of `go` that run gremlins on path.
