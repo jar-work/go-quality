@@ -81,10 +81,10 @@ func run(dir string, args []string, out io.Writer) error {
 	commands := map[string]func([]string) error{
 		"check":    g.checkCommand,
 		"crap":     g.crapCommand,
-		"arch":     noFlags(g.arch),
-		"security": noFlags(g.security),
-		"test":     noFlags(g.test),
-		"specs":    noFlags(g.specs),
+		"arch":     g.noFlags("arch", g.arch),
+		"security": g.noFlags("security", g.security),
+		"test":     g.noFlags("test", g.test),
+		"specs":    g.noFlags("specs", g.specs),
 		"mutation": g.mutationCommand,
 	}
 	command, ok := commands[args[0]]
@@ -112,10 +112,11 @@ func (g *gate) parseFlags(fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-func noFlags(check func() error) func([]string) error {
+// noFlags runs a command that takes no flags or arguments, answering -h like the others.
+func (g *gate) noFlags(name string, check func() error) func([]string) error {
 	return func(args []string) error {
-		if len(args) > 0 {
-			return fmt.Errorf("unexpected arguments %v", args)
+		if err := g.parseFlags(flag.NewFlagSet(name, flag.ContinueOnError), args); err != nil {
+			return err
 		}
 		return check()
 	}

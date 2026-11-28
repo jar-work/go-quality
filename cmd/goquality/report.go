@@ -71,16 +71,23 @@ func reportMutation(out io.Writer, s mutation.Summary, pkg config.MutationPackag
 	return len(problems) > 0
 }
 
-// reportTarget judges one package's run. A run limited by --diff that found no mutant passes:
-// the change touched no mutable code in that package. A report-only package (not in
-// .quality.yaml) never fails; what would have failed it is shown as a warning.
+// reportTarget judges one package's run and returns whether it failed. A report-only package
+// (not in .quality.yaml) never fails: what would have failed it is shown as a warning.
+//
+// With a diff, a package that did not change since the ref was not mutated and passes, and so
+// does one whose changed lines hold no mutable code. A run that produced fewer mutants than the
+// changed lines hold means the diff did not reach gremlins: it fails, or warns when report-only.
 func reportTarget(out io.Writer, s mutation.Summary, t mutationTarget, diff string) bool {
-	if diff != "" && s.Empty() {
-		fmt.Fprintf(out, "   no mutants in the lines changed since %s: nothing to check\n", diff)
-		return false
+	diffFailed := false
+	if diff != "" {
+		done, failed := reportDiff(out, s, t, diff)
+		if done {
+			return failed
+		}
+		diffFailed = failed
 	}
 	if !t.reportOnly {
-		return reportMutation(out, s, t.pkg)
+		return reportMutation(out, s, t.pkg) || diffFailed
 	}
 	problems, _ := mutation.Evaluate(s, t.pkg)
 	for _, p := range problems {
@@ -89,4 +96,26 @@ func reportTarget(out io.Writer, s mutation.Summary, t mutationTarget, diff stri
 	fmt.Fprintf(out, "   report only: efficacy %.2f%%, mutant coverage %.2f%% (killed %d, lived %d, not covered %d, timed out %d); add %s to %s to enforce thresholds\n",
 		s.Efficacy, s.MutantCoverage, s.Killed, s.Lived, s.NotCovered, s.TimedOut, t.pkg.Path, config.FileName)
 	return false
+}
+
+// reportDiff handles the outcomes particular to --diff. done means the package's verdict is
+// settled; otherwise failed is added to the usual evaluation.
+func reportDiff(out io.Writer, s mutation.Summary, t mutationTarget, diff string) (done, failed bool) {
+	switch {
+	case s.Unchanged:
+		fmt.Fprintf(out, "   no change under %s since %s: not mutated\n", t.pkg.Path, diff)
+		return true, false
+	case s.Mutants() < s.Expected:
+		label := "FAILED:"
+		if t.reportOnly {
+			label = "warning:"
+		}
+		fmt.Fprintf(out, "   %s gremlins created %d of the %d mutants on the lines changed since %s: --diff did not reach the rest (or .gremlins.yaml disables default mutators); run without --diff\n",
+			label, s.Mutants(), s.Expected, diff)
+		return false, !t.reportOnly
+	case s.Empty() && s.Expected == 0:
+		fmt.Fprintf(out, "   no mutable code in the lines changed since %s: nothing to check\n", diff)
+		return true, false
+	}
+	return false, false
 }
