@@ -10,14 +10,12 @@ import (
 
 	"github.com/jar-work/go-quality/internal/arch"
 	"github.com/jar-work/go-quality/internal/config"
-	"github.com/jar-work/go-quality/internal/container"
 	"github.com/jar-work/go-quality/internal/crap"
 	"github.com/jar-work/go-quality/internal/execx"
-	"github.com/jar-work/go-quality/internal/findings"
 	"github.com/jar-work/go-quality/internal/lock"
 	"github.com/jar-work/go-quality/internal/mutation"
 	"github.com/jar-work/go-quality/internal/security"
-	"github.com/jar-work/go-quality/internal/tools"
+	"github.com/jar-work/go-quality/internal/shared"
 
 	"golang.org/x/tools/cover"
 )
@@ -61,16 +59,19 @@ func (g *gate) inlineSQL() (bool, error) {
 // security runs every enabled security check, even after one fails, so a single run shows all
 // that needs fixing.
 func (g *gate) security() error {
-	failed := false
-	for _, check := range []func() (bool, error){g.govulncheck, g.gosec, g.gitleaks, g.hadolint, g.trivy, g.dockerignore} {
-		ok, err := check()
-		if err != nil {
-			return err
-		}
-		failed = failed || !ok
-	}
-	return verdict(g.out, "Security", failed)
+	sh := g.shared()
+	sec := g.cfg.Security
+	return shared.RunAll(g.out, "Security", []func() (bool, error){
+		g.govulncheck,
+		g.gosec,
+		func() (bool, error) { return sh.Gitleaks(sec.Gitleaks) },
+		func() (bool, error) { return sh.Hadolint(sec.Hadolint) },
+		func() (bool, error) { return sh.Trivy(sec.Trivy) },
+		func() (bool, error) { return sh.Dockerignore(sec.Dockerignore) },
+	})
 }
+
+func (g *gate) shared() shared.Checks { return shared.Checks{Dir: g.dir, Out: g.out} }
 
 func (g *gate) govulncheck() (bool, error) {
 	if g.cfg.Security.Govulncheck.Disabled {
@@ -94,95 +95,7 @@ func (g *gate) gosec() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return g.compare("gosec", findings, cfg.Baseline)
-}
-
-func (g *gate) hadolint() (bool, error) {
-	cfg := g.cfg.Security.Hadolint
-	if cfg.Disabled {
-		return true, nil
-	}
-	fmt.Fprintln(g.out, "-- hadolint")
-	if err := g.requireBinary(tools.Hadolint); err != nil {
-		return false, err
-	}
-	files, err := container.Dockerfiles(g.dir)
-	if err != nil {
-		return false, err
-	}
-	found, err := container.Hadolint(g.dir, files, cfg.Level)
-	if err != nil {
-		return false, err
-	}
-	return g.compare("hadolint", found, cfg.Baseline)
-}
-
-func (g *gate) trivy() (bool, error) {
-	cfg := g.cfg.Security.Trivy
-	if cfg.Disabled {
-		return true, nil
-	}
-	fmt.Fprintln(g.out, "-- trivy")
-	if err := g.requireBinary(tools.Trivy); err != nil {
-		return false, err
-	}
-	var found []findings.Finding
-	for _, target := range cfg.Targets {
-		f, err := container.Trivy(g.dir, target.Path, target.HelmValues, cfg.Severities)
-		if err != nil {
-			return false, err
-		}
-		found = append(found, f...)
-	}
-	return g.compare("trivy", found, cfg.Baseline)
-}
-
-func (g *gate) dockerignore() (bool, error) {
-	cfg := g.cfg.Security.Dockerignore
-	if cfg.Disabled {
-		return true, nil
-	}
-	fmt.Fprintln(g.out, "-- dockerignore")
-	files, err := container.Dockerfiles(g.dir)
-	if err != nil {
-		return false, err
-	}
-	found, err := container.Dockerignore(g.dir, files)
-	if err != nil {
-		return false, err
-	}
-	return g.compare("dockerignore", found, cfg.Baseline)
-}
-
-// requireBinary fails when b is missing and prints a warning when its version is not the pinned one.
-func (g *gate) requireBinary(b tools.Binary) error {
-	warning, err := b.Check()
-	if warning != "" {
-		fmt.Fprintln(g.out, "warning:", warning)
-	}
-	return err
-}
-
-// compare reports findings against the baseline at path and returns whether the check passed.
-func (g *gate) compare(name string, found []findings.Finding, path string) (bool, error) {
-	baseline, err := findings.ReadBaseline(filepath.Join(g.dir, path))
-	if err != nil {
-		return false, err
-	}
-	return reportFindings(g.out, name, found, baseline, path), nil
-}
-
-func (g *gate) gitleaks() (bool, error) {
-	cfg := g.cfg.Security.Gitleaks
-	if cfg.Disabled {
-		return true, nil
-	}
-	fmt.Fprintln(g.out, "-- gitleaks")
-	ok, err := security.Gitleaks(g.dir, cfg.Baseline, g.out)
-	if err == nil {
-		reportGitleaks(g.out, ok)
-	}
-	return ok, err
+	return g.shared().Compare("gosec", findings, cfg.Baseline)
 }
 
 func (g *gate) test() error {
@@ -193,62 +106,29 @@ func (g *gate) test() error {
 	return verdict(g.out, "Tests", code != 0)
 }
 
-// analyzeCrap scores the module's functions from the last test run and loads the baseline.
-func (g *gate) analyzeCrap() ([]crap.Func, crap.Baseline, bool, error) {
+// analyzeCrap scores the module's functions from the last test run.
+func (g *gate) analyzeCrap() ([]crap.Func, error) {
 	profiles, err := cover.ParseProfiles(filepath.Join(g.dir, coverFile))
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("reading %s (run the tests first): %w", coverFile, err)
+		return nil, fmt.Errorf("reading %s (run the tests first): %w", coverFile, err)
 	}
-	funcs, err := crap.Analyze(g.dir, g.module, profiles)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	base, exists, err := crap.ReadBaseline(filepath.Join(g.dir, g.cfg.Crap.Baseline))
-	return funcs, base, exists, err
+	return crap.Analyze(g.dir, g.module, profiles)
 }
 
-func (g *gate) crap() error {
-	funcs, base, _, err := g.analyzeCrap()
-	if err != nil {
-		return err
-	}
-	report := crap.Check(funcs, base, g.cfg.Crap.Max)
-	reportCrap(g.out, report, true)
-	return verdict(g.out, "CRAP", report.Failed())
+func (g *gate) crapGate() shared.Crap {
+	return shared.Crap{Dir: g.dir, Cfg: g.cfg.Crap, Out: g.out, UpdateHint: "goquality crap --update-baseline"}
 }
 
-func (g *gate) updateCrapBaseline() error {
-	funcs, base, _, err := g.analyzeCrap()
+// crapWith analyzes the last test run and hands the scores to one of shared.Crap's workflows.
+func (g *gate) crapWith(workflow func(shared.Crap, []crap.Func) error) error {
+	funcs, err := g.analyzeCrap()
 	if err != nil {
 		return err
 	}
-	next, report := crap.Ratchet(funcs, base, g.cfg.Crap.Max)
-	reportCrap(g.out, report, false)
-	if report.Failed() {
-		return verdict(g.out, "CRAP", true)
-	}
-	if err := crap.WriteBaseline(filepath.Join(g.dir, g.cfg.Crap.Baseline), next, g.cfg.Crap.Max); err != nil {
-		return err
-	}
-	fmt.Fprintf(g.out, "Baseline updated: %d functions above CRAP %g (was %d)\n", len(next), g.cfg.Crap.Max, len(base))
-	return nil
+	return workflow(g.crapGate(), funcs)
 }
 
-func (g *gate) initCrapBaseline() error {
-	funcs, _, exists, err := g.analyzeCrap()
-	if err != nil {
-		return err
-	}
-	if exists {
-		return fmt.Errorf("%s already exists: use --update-baseline, which only lets it shrink", g.cfg.Crap.Baseline)
-	}
-	base := crap.Init(funcs, g.cfg.Crap.Max)
-	if err := crap.WriteBaseline(filepath.Join(g.dir, g.cfg.Crap.Baseline), base, g.cfg.Crap.Max); err != nil {
-		return err
-	}
-	fmt.Fprintf(g.out, "Baseline created: %d functions above CRAP %g\n", len(base), g.cfg.Crap.Max)
-	return nil
-}
+func (g *gate) crap() error { return g.crapWith(shared.Crap.Check) }
 
 func (g *gate) specs() error {
 	dir := filepath.Join(g.dir, g.cfg.Specs.Dir)

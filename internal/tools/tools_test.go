@@ -12,7 +12,7 @@ func TestVersionWarning(t *testing.T) {
 	if w := VersionWarning(b, "Version: 0.75.0\nVulnerability DB: ..."); w != "" {
 		t.Errorf("same version warned: %s", w)
 	}
-	if w := VersionWarning(b, "Version: 0.76.1"); !strings.Contains(w, "trivy 0.76.1 is installed, goquality is pinned to 0.75.0") {
+	if w := VersionWarning(b, "Version: 0.76.1"); !strings.Contains(w, "trivy 0.76.1 is installed, go-quality is pinned to 0.75.0") {
 		t.Errorf("warning = %q", w)
 	}
 	if w := VersionWarning(b, " dev build "); !strings.Contains(w, "trivy dev build is installed") {
@@ -39,7 +39,7 @@ func TestCheckInstalledBinary(t *testing.T) {
 	if w, err := (Binary{Name: "fake-ok", Version: "1.2.3"}).Check(); w != "" || err != nil {
 		t.Errorf("pinned version: %q, %v", w, err)
 	}
-	if w, err := (Binary{Name: "fake-ok", Version: "1.2.4"}).Check(); err != nil || !strings.Contains(w, "fake-ok 1.2.3 is installed, goquality is pinned to 1.2.4") {
+	if w, err := (Binary{Name: "fake-ok", Version: "1.2.4"}).Check(); err != nil || !strings.Contains(w, "fake-ok 1.2.3 is installed, go-quality is pinned to 1.2.4") {
 		t.Errorf("other version: %q, %v", w, err)
 	}
 	if _, err := (Binary{Name: "fake-broken", Version: "1.0.0"}).Check(); err == nil || !strings.Contains(err.Error(), "boom") {

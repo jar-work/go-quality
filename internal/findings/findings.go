@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -63,4 +64,25 @@ func ReadBaseline(path string) (map[string]int, error) {
 		counts[fields[0]+" "+fields[1]]++
 	}
 	return counts, scanner.Err()
+}
+
+// WriteBaseline records found as "<rule> <file>" lines, one per finding, sorted, under a
+// header comment. For baselines generated from the code (not ones that need a reason per entry).
+func WriteBaseline(path, header string, found []Finding) error {
+	lines := make([]string, 0, len(found))
+	for _, f := range found {
+		lines = append(lines, f.Key())
+	}
+	sort.Strings(lines)
+	var b strings.Builder
+	for _, h := range strings.Split(strings.TrimSpace(header), "\n") {
+		fmt.Fprintf(&b, "# %s\n", h)
+	}
+	for _, l := range lines {
+		b.WriteString(l + "\n")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o600)
 }

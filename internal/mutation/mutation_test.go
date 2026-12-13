@@ -159,3 +159,41 @@ func TestEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestBackground(t *testing.T) {
+	if name, args := Background("darwin", true, "stryker", []string{"run", "c.json"}); name != Taskpolicy || strings.Join(args, " ") != "-b stryker run c.json" {
+		t.Errorf("darwin = %s %v", name, args)
+	}
+	for _, c := range []struct {
+		goos string
+		has  bool
+	}{{"darwin", false}, {"linux", true}} {
+		if name, args := Background(c.goos, c.has, "stryker", []string{"run"}); name != "stryker" || strings.Join(args, " ") != "run" {
+			t.Errorf("%s %v = %s %v", c.goos, c.has, name, args)
+		}
+	}
+}
+
+// Each count matters on its own: a sum that cancels out must not look empty.
+func TestSummaryCounts(t *testing.T) {
+	for _, s := range []Summary{{Killed: 1, Lived: 1}, {Killed: 1, NotCovered: 1}, {Killed: 1, TimedOut: 1}} {
+		if s.Empty() {
+			t.Errorf("%+v is empty", s)
+		}
+	}
+	if !(Summary{NotViable: 3}).Empty() {
+		t.Error("only not-viable mutants is not empty")
+	}
+	if got := (Summary{Killed: 1, Lived: 2, NotCovered: 3, TimedOut: 4, NotViable: 5}).Mutants(); got != 15 {
+		t.Errorf("Mutants = %d", got)
+	}
+}
+
+func TestLowPriorityEnvOneCore(t *testing.T) {
+	if got := LowPriorityEnv(1, nil); len(got) != 1 || got[0] != "GOMAXPROCS=1" {
+		t.Errorf("one efficiency core: %v", got)
+	}
+	if got := LowPriorityEnv(0, nil); got != nil {
+		t.Errorf("unknown cores: %v", got)
+	}
+}

@@ -40,3 +40,22 @@ func TestReadBaseline(t *testing.T) {
 		t.Errorf("err = %v, want line 3", err)
 	}
 }
+
+func TestWriteBaseline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quality", "b.txt")
+	found := []Finding{{Rule: "any", File: "src/b.ts"}, {Rule: "any", File: "src/a.ts"}, {Rule: "any", File: "src/b.ts"}}
+	if err := WriteBaseline(path, "line one\nline two\n", found); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# line one\n# line two\nany src/a.ts\nany src/b.ts\nany src/b.ts\n"; string(data) != want {
+		t.Errorf("baseline =\n%s", data)
+	}
+	counts, err := ReadBaseline(path)
+	if err != nil || counts["any src/b.ts"] != 2 || counts["any src/a.ts"] != 1 {
+		t.Errorf("round trip: %v %v", counts, err)
+	}
+}

@@ -21,6 +21,9 @@ runs, in order:
 Each check also runs on its own: `goquality crap`, `goquality mutation`, ... Use
 `goquality check --skip mutation` for a fast local run and keep mutation for CI.
 
+For TypeScript projects, the same repository ships `tsquality`: see
+[TypeScript projects](#typescript-projects-tsquality).
+
 ## Mutation testing without freezing the machine
 
 Mutation testing builds and tests every mutant. Several runs at once (one per agent session, say)
@@ -242,6 +245,154 @@ Each of these happened while building the original scripts, and goquality now gu
 - **Baselines that hide regressions**: regenerating a baseline from scratch lets an agent absorb
   a new problem. `--update-baseline` only shrinks.
 
+## TypeScript projects: tsquality
+
+`tsquality` is the same gate for a TypeScript project (a Vite/React frontend, say), built from the
+same pieces: baselines that only shrink, thresholds per target, and the machine-wide mutation lock.
+Run it from the directory that holds `package.json`:
+
+```
+tsquality check
+```
+
+runs, in order:
+
+| Check | Question it answers | How |
+| --- | --- | --- |
+| `typecheck` | Does the code type-check? Vite and Vitest strip types without checking them. | `tsc -b --noEmit` with the project's TypeScript |
+| `suppressions` | Where does the code switch the checks off? | explicit `any`, `as unknown as` / `as any as` casts, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`, `eslint-disable*`, against a baseline |
+| `security` | Vulnerable dependencies? Unsafe code? Committed secrets? Unsafe Dockerfiles? | osv-scanner on the lockfile, tsquality's code rules, gitleaks, hadolint, trivy, GQ001 |
+| `test` | Do the tests pass? | `vitest run` with coverage (Istanbul JSON) |
+| `crap` | Which functions are complex *and* untested? | the same CRAP as goquality, per function |
+| `mutation` | Would the tests catch a bug? | Stryker with its Vitest runner, per target, against that target's thresholds |
+
+```
+go install github.com/jar-work/go-quality/cmd/tsquality@v1.1.0
+```
+
+It needs Node.js. The project needs Vitest and a coverage provider
+(`npm install --save-dev @vitest/coverage-v8@<vitest version>`), and, for mutation testing,
+Stryker as devDependencies (`npm install --save-dev @stryker-mutator/core@10.1.1
+@stryker-mutator/vitest-runner@10.1.1`): Stryker loads the project's own Vitest, so it cannot run
+from a cache the way the Go tools do. tsquality warns when Stryker's version is not the pinned one.
+osv-scanner runs with `go run`, pinned like the Go tools, so `go` must be on PATH as well.
+
+### What is analyzed
+
+`source.include` (default `src`) selects the TypeScript and JavaScript files; tests (`*.test.*`,
+`*.spec.*`, `__tests__`, `__mocks__`), stories and declaration files are always left out, and
+`source.exclude` adds glob patterns (`src/test/**`). The same files are scored for CRAP, checked
+for suppressions and unsafe code, and mutated.
+
+tsquality parses them with its own analyzer (embedded in the binary) and a pinned TypeScript
+(6.0.3), installed once with npm in the user's cache (`~/Library/Caches/goquality/typescript-6.0.3`),
+whatever TypeScript the project uses: TypeScript 7 has no JavaScript API. `TSQUALITY_TYPESCRIPT`
+points at an installed `typescript` package instead (offline machines).
+
+### CRAP in TypeScript
+
+Complexity is cyclomatic: 1 plus one per `if`, `for`, `for in`, `for of`, `while`, `do`, `case`
+(not `default`), `catch`, `?:`, `&&`, `||`, `??`, `&&=`, `||=` and `??=`. As in goquality, a
+function nested in another counts toward the outermost one: a React component's handlers and
+effects add to the component. Moving logic out of a component (a hook, a module function) is what
+lowers its score.
+
+Functions are named by where they are defined: `Component`, `Store.load`, `api.get`,
+`default` (an anonymous default export), `(anonymous)` (`#2`, `#3`... when a file has several).
+The baseline key is `<file>:<name>`.
+
+Coverage is statement coverage from Vitest's Istanbul JSON report, written to
+`node_modules/.cache/tsquality/coverage` (always ignored by git). A file no test loads counts as
+0% covered.
+
+### Code rules
+
+| Rule | Reports |
+| --- | --- |
+| `dangerously-set-inner-html` | `dangerouslySetInnerHTML`, in JSX or in a props object |
+| `raw-html` | `innerHTML`/`outerHTML` assignments, `insertAdjacentHTML`, `createContextualFragment`, `document.write` |
+| `eval` | `eval`, `new Function`, `setTimeout`/`setInterval` with a string |
+| `postmessage-wildcard` | `postMessage(data, "*")` |
+| `javascript-url` | string literals starting with `javascript:` |
+| `public-env-secret` | `import.meta.env.X` / `process.env.X`, and `.env` files, where X is public (`VITE_`, `REACT_APP_`, `NEXT_PUBLIC_`, `PUBLIC_`, `EXPO_PUBLIC_`) and named like a secret (`SECRET`, `PASSWORD`, `PRIVATE`, `CREDENTIAL`): the bundler publishes it |
+| `production-sourcemap` | `build.sourcemap: true` or `"inline"` in `vite.config.*`: the source is published next to the bundle |
+
+Findings are recorded in `quality/code-security-baseline.txt` as `<rule> <file>`, with the reason
+in a comment, like gosec's.
+
+### Mutation testing with Stryker
+
+Stryker takes the same machine-wide lock as gremlins: one mutation run at a time on the machine,
+Go or TypeScript. It runs under `taskpolicy -b` on macOS, with `mutation.concurrency` test runners
+(default 2; Stryker's default is one per CPU). tsquality writes Stryker's configuration for each
+run and ignores the project's own: thresholds come from `.quality.yaml`, where targets are
+directories or files:
+
+```
+tsquality mutation --target src/utils --diff origin/main
+```
+
+- `--target <path>` (repeatable) mutates only that directory or file; one that is not configured
+  is reported without failing, and one that contains configured targets is refused.
+- `--diff <ref>` mutates only the lines added or changed since the merge base with the ref
+  (Stryker's `file:from-to` ranges), and whole files git does not track yet. A target with
+  nothing changed does not run.
+- Efficacy and mutant coverage are computed as for gremlins: killed / (killed + survived), and
+  mutants that ran / all mutants that ran or had no test. Surviving mutants and those no test
+  covers are both listed, with file, line and replacement.
+- Without `mutation.typescript-checker`, mutants that would not type-check still run (Vitest does
+  not type-check) and may survive. Turning it on discards them, at the cost of a slower run
+  (`npm install --save-dev @stryker-mutator/typescript-checker@10.1.1`).
+- Stryker works in `.stryker-tmp` in the project and removes it after a run: add it to
+  `.gitignore`.
+
+### Configuration
+
+```yaml
+source:
+  include: [src]                            # default [src]
+  exclude: ['src/test/**']                  # added to the built-in exclusions
+
+typecheck: {disabled: false}
+suppressions: {baseline: quality/suppressions-baseline.txt}   # default
+
+crap:
+  max: 30                                   # default 30
+  baseline: quality/crap-baseline.txt       # default
+
+mutation:
+  concurrency: 2                            # default 2
+  timeout-factor: 1.5                       # default 1.5 (Stryker's timeoutFactor)
+  timeout-ms: 5000                          # default 5000 (Stryker's timeoutMS)
+  typescript-checker: false                 # default false
+  targets:
+    - path: src/utils                       # a directory or a file
+      efficacy: 100
+      mutant-coverage: 80
+
+security:
+  osv: {baseline: quality/osv-baseline.txt}                    # needs the network
+  code: {baseline: quality/code-security-baseline.txt}
+  gitleaks: {baseline: quality/gitleaks-baseline.txt}
+  hadolint: {level: warning}
+  trivy: {targets: [{path: .}]}
+  dockerignore: {}
+```
+
+Go settings (`gosec`, `mutation.packages`, `arch`...) are refused, as are unknown keys.
+
+### Adopting tsquality in a project
+
+1. `tsquality crap --init-baseline` and `tsquality suppressions --init-baseline` record today's
+   debt (they refuse when a baseline exists).
+2. Record existing osv-scanner and code findings in their baselines, each with a reason. A
+   vulnerability with a fixed version is better fixed (`npm update`, or an `overrides` entry for a
+   transitive dependency).
+3. Add mutation targets one at a time, at their current scores.
+
+`--update-baseline` on `crap` and `suppressions` records improvements and refuses to add or raise
+entries.
+
 ## For AI agents
 
 Add this to the repository's `CLAUDE.md` (or equivalent):
@@ -256,6 +407,24 @@ Add this to the repository's `CLAUDE.md` (or equivalent):
 - A gitleaks finding means a secret was committed: stop and tell the user. Do not baseline it.
 ```
 
+In a TypeScript project:
+
+```markdown
+## Quality gate
+- Before finishing, run `tsquality check --skip mutation` from the project root. It must pass.
+- If CRAP reports IMPROVED, run `tsquality crap --update-baseline`; if suppressions report FIXED, run `tsquality suppressions --update-baseline`. Commit the baselines with your change.
+- Never add `any`, `as unknown as`, `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck` or `eslint-disable` to pass a check: type the value or fix the code.
+- Never add entries or raise values in `quality/*-baseline.txt`, and never lower thresholds in `.quality.yaml`.
+- If mutation testing reports SURVIVED or NO COVERAGE mutants in code you touched, write tests that kill them.
+- Never call Stryker directly: use `tsquality mutation --target <path> --diff <ref>`. It shares goquality's machine-wide lock; if it says it is waiting for the lock, wait.
+- A gitleaks or public-env-secret finding means a secret is exposed: stop and tell the user. Do not baseline it.
+```
+
 ## Developing
 
 goquality passes its own gate: `go run ./cmd/goquality check` from the repository root.
+
+`cmd/goquality` and `cmd/tsquality` share `internal/shared` (steps, verdicts, reports, the CRAP
+baseline workflow, the container and gitleaks checks), the baselines in `internal/findings` and
+`internal/crap`, and the lock. tsquality's analyzer is `internal/tsanalysis/analyzer.js`: it only
+reports facts (functions, ranges, complexity, marks); every decision is made in Go.

@@ -19,6 +19,20 @@ const (
 	Gosec       = "github.com/securego/gosec/v2/cmd/gosec@v2.30.0"
 	Govulncheck = "golang.org/x/vuln/cmd/govulncheck@v1.8.0"
 	Gitleaks    = "github.com/zricethezav/gitleaks/v8@v8.30.1"
+	// OSVScanner needs a newer Go than goquality: it runs with GOTOOLCHAIN=auto.
+	OSVScanner = "github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1"
+)
+
+// tsquality's tools. TypeScript is only the parser of tsquality's analyzer, installed once in
+// the user's cache (the project's own TypeScript may be 7, which has no JavaScript API). Stryker
+// must be a devDependency of the project, since it loads the project's Vitest: tsquality warns
+// when its version differs.
+const (
+	TypeScript   = "6.0.3"
+	Stryker      = "10.1.1"
+	StrykerCore  = "@stryker-mutator/core"
+	StrykerVites = "@stryker-mutator/vitest-runner"
+	StrykerTSC   = "@stryker-mutator/typescript-checker"
 )
 
 // Binary is an external tool that must be on PATH.
@@ -55,5 +69,5 @@ func VersionWarning(b Binary, versionOutput string) string {
 	if got == "" {
 		got = strings.TrimSpace(versionOutput)
 	}
-	return fmt.Sprintf("%s %s is installed, goquality is pinned to %s: results may differ from CI", b.Name, got, b.Version)
+	return fmt.Sprintf("%s %s is installed, go-quality is pinned to %s: results may differ from CI", b.Name, got, b.Version)
 }

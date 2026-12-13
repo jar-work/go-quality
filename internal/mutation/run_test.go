@@ -354,6 +354,10 @@ exec "$@"
 		os.Chmod(filepath.Join(bin, f), 0o700)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// A goquality mutation run of this package sets GOMAXPROCS for its children; unset it so
+	// Run decides it here as on a user's machine (t.Setenv restores it afterwards).
+	t.Setenv("GOMAXPROCS", "")
+	os.Unsetenv("GOMAXPROCS")
 	return record, bin
 }
 

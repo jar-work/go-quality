@@ -13,6 +13,7 @@ import (
 
 	"github.com/jar-work/go-quality/internal/config"
 	"github.com/jar-work/go-quality/internal/mutation"
+	"github.com/jar-work/go-quality/internal/shared"
 )
 
 const usage = `usage: goquality <command> [flags]
@@ -39,10 +40,7 @@ Never run gremlins directly: use goquality mutation --pkg/--diff.
 `
 
 // errFailed marks a check that ran and failed, as opposed to one that could not run.
-var errFailed = errors.New("failed")
-
-// errHelp stops a command after it printed its flags for -h.
-var errHelp = errors.New("help shown")
+var errFailed = shared.ErrFailed
 
 type gate struct {
 	dir, module string
@@ -81,45 +79,24 @@ func run(dir string, args []string, out io.Writer) error {
 	commands := map[string]func([]string) error{
 		"check":    g.checkCommand,
 		"crap":     g.crapCommand,
-		"arch":     g.noFlags("arch", g.arch),
-		"security": g.noFlags("security", g.security),
-		"test":     g.noFlags("test", g.test),
-		"specs":    g.noFlags("specs", g.specs),
+		"arch":     shared.NoFlags(out, "arch", g.arch),
+		"security": shared.NoFlags(out, "security", g.security),
+		"test":     shared.NoFlags(out, "test", g.test),
+		"specs":    shared.NoFlags(out, "specs", g.specs),
 		"mutation": g.mutationCommand,
 	}
 	command, ok := commands[args[0]]
 	if !ok {
 		return fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
 	}
-	if err := command(args[1:]); !errors.Is(err, errHelp) {
+	if err := command(args[1:]); !errors.Is(err, shared.ErrHelp) {
 		return err
 	}
 	return nil
 }
 
-// parseFlags parses a command's flags. After -h it returns errHelp, which run turns into success.
 func (g *gate) parseFlags(fs *flag.FlagSet, args []string) error {
-	fs.SetOutput(g.out)
-	err := fs.Parse(args)
-	switch {
-	case errors.Is(err, flag.ErrHelp):
-		return errHelp
-	case err != nil:
-		return err
-	case fs.NArg() > 0:
-		return fmt.Errorf("unexpected arguments %v", fs.Args())
-	}
-	return nil
-}
-
-// noFlags runs a command that takes no flags or arguments, answering -h like the others.
-func (g *gate) noFlags(name string, check func() error) func([]string) error {
-	return func(args []string) error {
-		if err := g.parseFlags(flag.NewFlagSet(name, flag.ContinueOnError), args); err != nil {
-			return err
-		}
-		return check()
-	}
+	return shared.ParseFlags(g.out, fs, args)
 }
 
 func (g *gate) checkCommand(args []string) error {
@@ -132,15 +109,9 @@ func (g *gate) checkCommand(args []string) error {
 	return g.check(strings.Split(*skip, ","), mutation.Options{LockTimeout: *lockTimeout})
 }
 
-// stringList is a repeatable string flag.
-type stringList []string
-
-func (l *stringList) String() string     { return strings.Join(*l, ",") }
-func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
-
 func (g *gate) mutationCommand(args []string) error {
 	fs := flag.NewFlagSet("mutation", flag.ContinueOnError)
-	var pkgs stringList
+	var pkgs shared.StringList
 	fs.Var(&pkgs, "pkg", "mutate only this package (repeatable); one not in .quality.yaml is reported without failing on thresholds")
 	diff := fs.String("diff", "", "mutate only the lines changed since this git ref (gremlins --diff)")
 	lockTimeout := fs.Duration("lock-timeout", 0, "give up after waiting this long for the global mutation lock (0 waits forever)")
@@ -162,55 +133,24 @@ func (g *gate) crapCommand(args []string) error {
 	}
 	switch {
 	case *initialize:
-		return g.initCrapBaseline()
+		return g.crapWith(shared.Crap.Init)
 	case *update:
-		return g.updateCrapBaseline()
+		return g.crapWith(shared.Crap.Update)
 	}
 	return g.crap()
 }
 
 func (g *gate) check(skip []string, mutationOpts mutation.Options) error {
-	steps := []struct {
-		name string
-		run  func() error
-	}{
-		{"arch", g.arch},
-		{"security", g.security},
-		{"test", g.test},
-		{"crap", g.crap},
-		{"specs", g.specs},
-		{"mutation", func() error { return g.mutation(nil, mutationOpts) }},
-	}
-	var failed []string
-	for _, step := range steps {
-		switch {
-		case slices.Contains(skip, step.name):
-			fmt.Fprintf(g.out, "\n== %s (skipped)\n", step.name)
-		case step.name == "crap" && slices.Contains(failed, "test"):
-			fmt.Fprintln(g.out, "\n== crap (skipped: tests failed)")
-		default:
-			fmt.Fprintf(g.out, "\n== %s\n", step.name)
-			if err := step.run(); err != nil {
-				if !errors.Is(err, errFailed) {
-					fmt.Fprintln(g.out, "error:", err)
-				}
-				failed = append(failed, step.name)
-			}
-		}
-	}
-	if len(failed) > 0 {
-		fmt.Fprintf(g.out, "\nQuality: FAILED (%s)\n", strings.Join(failed, ", "))
-		return errFailed
-	}
-	fmt.Fprintln(g.out, "\nQuality: ok")
-	return nil
+	return shared.RunSteps(g.out, []shared.Step{
+		{Name: "arch", Run: g.arch},
+		{Name: "security", Run: g.security},
+		{Name: "test", Run: g.test},
+		{Name: "crap", Run: g.crap, After: "test", Reason: "tests failed"},
+		{Name: "specs", Run: g.specs},
+		{Name: "mutation", Run: func() error { return g.mutation(nil, mutationOpts) }},
+	}, skip)
 }
 
 func verdict(out io.Writer, name string, failed bool) error {
-	if failed {
-		fmt.Fprintf(out, "%s: FAILED\n", name)
-		return errFailed
-	}
-	fmt.Fprintf(out, "%s: ok\n", name)
-	return nil
+	return shared.Verdict(out, name, failed)
 }

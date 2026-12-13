@@ -24,16 +24,38 @@ func RunInheriting(files []*os.File, dir string, env []string, out io.Writer, na
 	if out != nil {
 		w = io.MultiWriter(&buf, out)
 	}
+	exitCode, err = run(command{dir: dir, env: env, stdout: w, stderr: w, files: files}, name, args)
+	return buf.String(), exitCode, err
+}
+
+// Output runs name with stdin as its input and returns its standard output and standard error
+// apart, for a command whose output is data (JSON) and whose errors are not.
+func Output(dir string, stdin io.Reader, name string, args ...string) (stdout, stderr string, exitCode int, err error) {
+	var out, errOut bytes.Buffer
+	exitCode, err = run(command{dir: dir, stdin: stdin, stdout: &out, stderr: &errOut}, name, args)
+	return out.String(), errOut.String(), exitCode, err
+}
+
+type command struct {
+	dir            string
+	env            []string
+	stdin          io.Reader
+	stdout, stderr io.Writer
+	files          []*os.File
+}
+
+func run(c command, name string, args []string) (int, error) {
 	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
-	cmd.Stdout = w
-	cmd.Stderr = w
-	cmd.ExtraFiles = files
-	err = cmd.Run()
+	cmd.Dir = c.dir
+	cmd.Env = append(os.Environ(), c.env...)
+	cmd.Stdin = c.stdin
+	cmd.Stdout = c.stdout
+	cmd.Stderr = c.stderr
+	cmd.ExtraFiles = c.files
+	err := cmd.Run()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return buf.String(), exitErr.ExitCode(), nil
+		return exitErr.ExitCode(), nil
 	}
-	return buf.String(), 0, err
+	return 0, err
 }

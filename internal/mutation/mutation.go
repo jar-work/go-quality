@@ -93,8 +93,7 @@ func Run(dir string, cfg config.Mutation, pkg config.MutationPackage, opts Optio
 		}
 	}
 	env := slices.Clone(Env)
-	_, statErr := os.Stat(taskpolicyPath)
-	name, args := Command(goos, statErr == nil, Args(cfg, arg, opts.Diff))
+	name, args := Command(goos, HasTaskpolicy(), Args(cfg, arg, opts.Diff))
 	if name != "go" {
 		env = append(env, LowPriorityEnv(efficiencyCores(), os.Environ())...)
 	}
@@ -206,11 +205,26 @@ func Args(cfg config.Mutation, path, diff string) []string {
 // Command runs `go goArgs`, under taskpolicy -b on macOS when it is installed, so a heavy run
 // leaves the performance cores to the user.
 func Command(goos string, hasTaskpolicy bool, goArgs []string) (name string, args []string) {
-	if goos == "darwin" && hasTaskpolicy {
-		return taskpolicyPath, append([]string{"-b", "go"}, goArgs...)
-	}
-	return "go", goArgs
+	return Background(goos, hasTaskpolicy, "go", goArgs)
 }
+
+// Background runs program with args under taskpolicy -b on macOS when it is installed, and
+// unchanged elsewhere.
+func Background(goos string, hasTaskpolicy bool, program string, args []string) (string, []string) {
+	if goos == "darwin" && hasTaskpolicy {
+		return taskpolicyPath, append([]string{"-b", program}, args...)
+	}
+	return program, args
+}
+
+// HasTaskpolicy reports whether taskpolicy is installed.
+func HasTaskpolicy() bool {
+	_, err := os.Stat(taskpolicyPath)
+	return err == nil
+}
+
+// EfficiencyCores is the number of efficiency cores of an Apple silicon Mac, 0 if unknown.
+func EfficiencyCores() int { return efficiencyCores() }
 
 // LowPriorityEnv sizes Go's parallelism to the efficiency cores taskpolicy -b confines the run
 // to; Go would otherwise start one thread per core of the machine. It keeps a GOMAXPROCS the

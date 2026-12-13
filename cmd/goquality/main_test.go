@@ -11,7 +11,6 @@ import (
 
 	"github.com/jar-work/go-quality/internal/config"
 	"github.com/jar-work/go-quality/internal/crap"
-	"github.com/jar-work/go-quality/internal/findings"
 	"github.com/jar-work/go-quality/internal/mutation"
 )
 
@@ -181,27 +180,6 @@ func TestRunArguments(t *testing.T) {
 
 func TestReports(t *testing.T) {
 	var out bytes.Buffer
-	found := []findings.Finding{{Rule: "G401", File: "a.go", Text: "a.go:5: weak crypto (Rule:G401"}}
-	if reportFindings(&out, "gosec", found, map[string]int{"G104 main.go": 1}, "quality/gosec.txt") {
-		t.Error("gosec passed with a new finding")
-	}
-	for _, want := range []string{"NEW   a.go:5: weak crypto", "FIXED  G104 main.go: remove it from quality/gosec.txt", "gosec: new findings"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("output lacks %q:\n%s", want, out.String())
-		}
-	}
-	out.Reset()
-	if !reportFindings(&out, "dockerfiles", nil, nil, "") || out.String() != "dockerfiles: ok\n" {
-		t.Errorf("no findings: %q", out.String())
-	}
-
-	out.Reset()
-	reportGitleaks(&out, false)
-	if !strings.Contains(out.String(), "rotate it") {
-		t.Errorf("gitleaks output: %s", out.String())
-	}
-
-	out.Reset()
 	pkg := config.MutationPackage{Path: "./p", Efficacy: 90}
 	if !reportMutation(&out, mutation.Summary{Killed: 5, Lived: 5, Efficacy: 50}, pkg) || !strings.Contains(out.String(), "LIVED mutants") {
 		t.Errorf("mutation below threshold passed:\n%s", out.String())

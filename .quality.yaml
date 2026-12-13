@@ -7,19 +7,29 @@ arch:
     - package: '^{module}/internal/'
       deny: '^{module}/cmd/'
       reason: the engine does not depend on the CLI
-    - package: '^{module}/internal/(config|execx|tools|lock)$'
-      deny: '^{module}/internal/(crap|mutation|arch|security|container)$'
+    - package: '^{module}/internal/(config|execx|tools|lock|node|findings)$'
+      deny: '^{module}/internal/(crap|mutation|arch|security|container|shared|osv|stryker|tsanalysis|tscrap|tssource)$'
       reason: shared building blocks do not depend on the checks
+    - package: '^{module}/internal/(arch|security|container|crap|osv|tsanalysis|tssource|tscrap|stryker|mutation)$'
+      deny: '^{module}/internal/shared$'
+      reason: shared composes the checks for both commands, not the other way around
 
 # Every package kills all of its covered mutants; mutant coverage is set at today's level.
 mutation:
   packages:
     - {path: ./internal/crap, efficacy: 100, mutant-coverage: 85}
-    - {path: ./internal/mutation, efficacy: 100, mutant-coverage: 75}
+    - {path: ./internal/mutation, efficacy: 100, mutant-coverage: 93}
     # security only wraps external tools since its baseline logic moved to internal/findings.
     - {path: ./internal/security, efficacy: 100, mutant-coverage: 40}
     - {path: ./internal/arch, efficacy: 100, mutant-coverage: 70}
     - {path: ./internal/config, efficacy: 100, mutant-coverage: 100}
     - {path: ./internal/container, efficacy: 100, mutant-coverage: 100}
-    - {path: ./internal/tools, efficacy: 100, mutant-coverage: 75}
+    - {path: ./internal/tools, efficacy: 100, mutant-coverage: 100}
     - {path: ./internal/findings, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/shared, efficacy: 100, mutant-coverage: 86}
+    - {path: ./internal/tssource, efficacy: 100, mutant-coverage: 86}
+    - {path: ./internal/tsanalysis, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/tscrap, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/osv, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/stryker, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/node, efficacy: 100, mutant-coverage: 100}

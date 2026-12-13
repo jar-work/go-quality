@@ -134,49 +134,78 @@ func Default() Config {
 // threshold name cannot silently disable it.
 func Load(dir string) (Config, error) {
 	cfg := Default()
+	if err := decode(dir, &cfg); err != nil {
+		return cfg, err
+	}
+	return cfg, cfg.validate()
+}
+
+// decode reads dir/.quality.yaml into cfg, keeping the values the file does not set. A missing
+// file changes nothing.
+func decode(dir string, cfg any) error {
 	data, err := os.ReadFile(filepath.Join(dir, FileName))
 	if errors.Is(err, os.ErrNotExist) {
-		return cfg, nil
+		return nil
 	}
 	if err != nil {
-		return cfg, err
+		return err
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
-		return cfg, fmt.Errorf("%s: %w", FileName, err)
+	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s: %w", FileName, err)
 	}
-	return cfg, cfg.validate()
+	return nil
 }
 
 func (c Config) validate() error {
 	if c.Mutation.Workers < 1 {
 		return fmt.Errorf("%s: mutation.workers must be at least 1", FileName)
 	}
-	for _, p := range c.Mutation.Packages {
+	if err := validateTargets("mutation package", c.Mutation.Packages); err != nil {
+		return err
+	}
+	if err := c.Security.validateShared(); err != nil {
+		return err
+	}
+	for _, r := range c.Arch.Rules {
+		if r.Package == "" || r.Deny == "" {
+			return fmt.Errorf("%s: every arch rule needs package and deny", FileName)
+		}
+	}
+	return nil
+}
+
+// validateTargets checks mutation thresholds; kind names them in errors.
+func validateTargets(kind string, targets []MutationPackage) error {
+	for _, p := range targets {
 		if p.Path == "" {
-			return fmt.Errorf("%s: every mutation package needs a path", FileName)
+			return fmt.Errorf("%s: every %s needs a path", FileName, kind)
 		}
 		if p.Efficacy < 0 || p.Efficacy > 100 || p.MutantCoverage < 0 || p.MutantCoverage > 100 {
 			return fmt.Errorf("%s: thresholds for %s must be between 0 and 100", FileName, p.Path)
 		}
 	}
-	if !slices.Contains([]string{"error", "warning", "info", "style"}, c.Security.Hadolint.Level) {
+	return nil
+}
+
+// validateShared checks the settings of the checks both languages run.
+func (s Security) validateShared() error {
+	return validateContainers(s.Hadolint, s.Trivy)
+}
+
+func validateContainers(h Hadolint, t Trivy) error {
+	if !slices.Contains([]string{"error", "warning", "info", "style"}, h.Level) {
 		return fmt.Errorf("%s: security.hadolint.level must be error, warning, info or style", FileName)
 	}
-	for _, sev := range c.Security.Trivy.Severities {
+	for _, sev := range t.Severities {
 		if !slices.Contains([]string{"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}, sev) {
 			return fmt.Errorf("%s: unknown trivy severity %q", FileName, sev)
 		}
 	}
-	for _, t := range c.Security.Trivy.Targets {
-		if t.Path == "" {
+	for _, target := range t.Targets {
+		if target.Path == "" {
 			return fmt.Errorf("%s: every trivy target needs a path", FileName)
-		}
-	}
-	for _, r := range c.Arch.Rules {
-		if r.Package == "" || r.Deny == "" {
-			return fmt.Errorf("%s: every arch rule needs package and deny", FileName)
 		}
 	}
 	return nil
