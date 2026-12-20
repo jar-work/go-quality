@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jar-work/go-quality/internal/config"
+	"github.com/jar-work/go-quality/internal/gitdiff"
 	"github.com/jar-work/go-quality/internal/lock"
 	"github.com/jar-work/go-quality/internal/mutation"
 	"github.com/jar-work/go-quality/internal/tools"
@@ -122,11 +123,11 @@ diff --git a/src/new.ts b/src/new.ts
 +++ b/src/new.ts
 @@ -0,0 +1,2 @@
 `
-	ranges := ParseDiff(diff)
-	if len(ranges) != 2 || len(ranges["src/a.ts"]) != 2 || ranges["src/a.ts"][1] != (LineRange{11, 13}) || ranges["src/new.ts"][0] != (LineRange{1, 2}) {
+	ranges := gitdiff.ParseDiff(diff)
+	if len(ranges) != 2 || len(ranges["src/a.ts"]) != 2 || ranges["src/a.ts"][1] != (gitdiff.LineRange{From: 11, To: 13}) || ranges["src/new.ts"][0] != (gitdiff.LineRange{From: 1, To: 2}) {
 		t.Errorf("ranges = %+v", ranges)
 	}
-	ranges["src/whole.ts"] = []LineRange{{From: 1, To: 0}}
+	ranges["src/whole.ts"] = []gitdiff.LineRange{{From: 1, To: 0}}
 	if got := strings.Join(Patterns(ranges), " "); got != "src/a.ts:3-3 src/a.ts:11-13 src/new.ts:1-2 src/whole.ts" {
 		t.Errorf("patterns = %s", got)
 	}
@@ -164,30 +165,6 @@ func newRepo(t *testing.T) (repo, project string) {
 	git(t, repo, "add", ".")
 	git(t, repo, "commit", "-qm", "init")
 	return repo, project
-}
-
-func TestChanged(t *testing.T) {
-	repo, project := newRepo(t)
-	t.Setenv("GIT_EXTERNAL_DIFF", "false")
-	t.Setenv("GIT_DIFF_OPTS", "--unified=5")
-	git(t, repo, "config", "diff.noprefix", "true")
-	git(t, repo, "config", "color.diff", "always")
-	write(t, project, "src/a.ts", "line1\nchanged\nline3\nadded\n")
-	write(t, project, "src/a.test.ts", "changed test\n")
-	write(t, project, "src/new.ts", "new\n")
-	write(t, project, "src/ignored.ts", "x\n")
-	write(t, repo, ".gitignore", "app/src/ignored.ts\n")
-	files := []string{"src/a.ts", "src/ignored.ts", "src/new.ts", "src/same.ts"}
-	ranges, err := Changed(project, "main", files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(Patterns(ranges), " "); got != "src/a.ts:2-2 src/a.ts:4-4 src/new.ts" {
-		t.Errorf("patterns = %s", got)
-	}
-	if _, err := Changed(project, "no-such-ref", files); err == nil {
-		t.Error("an unknown ref is not an error")
-	}
 }
 
 // fakeProject installs fake Stryker packages and a stryker that copies its configuration next to

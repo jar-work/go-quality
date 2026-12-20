@@ -21,6 +21,7 @@ import (
 
 	"github.com/jar-work/go-quality/internal/config"
 	"github.com/jar-work/go-quality/internal/execx"
+	"github.com/jar-work/go-quality/internal/gitdiff"
 	"github.com/jar-work/go-quality/internal/lock"
 	"github.com/jar-work/go-quality/internal/mutation"
 	"github.com/jar-work/go-quality/internal/node"
@@ -77,7 +78,7 @@ func Run(dir string, cfg config.TSMutation, target config.MutationPackage, files
 	}
 	mutate := files
 	if opts.Diff != "" {
-		ranges, err := Changed(dir, opts.Diff, files)
+		ranges, err := gitdiff.Changed(dir, opts.Diff, files)
 		if err != nil {
 			return Result{}, err
 		}
