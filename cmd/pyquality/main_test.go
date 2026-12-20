@@ -643,7 +643,19 @@ func TestInterpreterOutsideTheProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, out, "pytest COVERAGE_FILE="+filepath.Join(cache, "goquality", "pyquality", ".coverage"))
+	contains(t, out, "pytest COVERAGE_FILE="+filepath.Join(cache, "goquality", "pyquality", projectKey(dir), ".coverage"))
+	// Another project with the same interpreter keeps its data apart.
+	other := newProject(t, offlineConfig+"python: "+filepath.Join(venv, "bin/python")+"\n")
+	out, err = runIn(t, other, "test")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if projectKey(other) == projectKey(dir) || len(projectKey(dir)) != 16 || !strings.Contains(out, filepath.Join(cache, "goquality", "pyquality", projectKey(other), ".coverage")) {
+		t.Errorf("shared cache: %s %s\n%s", projectKey(dir), projectKey(other), out)
+	}
+	if projectKey(dir) != projectKey(dir+"/") {
+		t.Error("the key depends on how the path is written")
+	}
 	if _, err := os.Stat(filepath.Join(dir, ".venv", ".cache")); err == nil {
 		t.Error("data written to the project")
 	}

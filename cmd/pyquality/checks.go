@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"os"
@@ -52,7 +54,8 @@ func (g *gate) interpreter() (string, error) {
 }
 
 // cacheDir is where pyquality keeps coverage data and mypy's cache: .cache/pyquality in the
-// virtualenv when the interpreter is in the project, the user's cache otherwise.
+// virtualenv when the interpreter is in the project, otherwise a directory of the project's own
+// in the user's cache, so projects checked at the same time never share one.
 func (g *gate) cacheDir() (string, error) {
 	py, err := g.interpreter()
 	if err != nil {
@@ -64,7 +67,7 @@ func (g *gate) cacheDir() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		dir = filepath.Join(cache, "goquality", "pyquality")
+		dir = filepath.Join(cache, "goquality", "pyquality", projectKey(g.dir))
 	}
 	return dir, os.MkdirAll(dir, 0o750)
 }
@@ -432,6 +435,12 @@ func (g *gate) crapWith(workflow func(shared.Crap, []crap.Func) error) error {
 }
 
 func (g *gate) crap() error { return g.crapWith(shared.Crap.Check) }
+
+// projectKey names a project by a hash of its resolved path.
+func projectKey(dir string) string {
+	sum := sha256.Sum256([]byte(resolve(dir)))
+	return hex.EncodeToString(sum[:8])
+}
 
 // projectPath turns a path given on the command line or in .quality.yaml (relative, ./relative or
 // absolute) into the slash-separated form relative to dir; "." is the project itself. Paths
