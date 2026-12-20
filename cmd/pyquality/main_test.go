@@ -357,12 +357,31 @@ func TestCoverageOfChangedLines(t *testing.T) {
 	git(t, dir, "add", ".")
 	git(t, dir, "commit", "-qm", "init")
 	// Line 2 ran; line 7 did not: 1 of 2.
-	write(t, dir, "app/sample.py", strings.Replace(strings.Replace(samplePy, "else -1", "else -2", 1), `"both"`, `"all"`, 1))
+	changed := strings.Replace(strings.Replace(samplePy, "else -1", "else -2", 1), `"both"`, `"all"`, 1)
+	write(t, dir, "app/sample.py", changed)
 	out, err := runIn(t, dir, "coverage", "--diff", "main")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	contains(t, out, "NOT RUN  app/sample.py: 7", "Changed lines since main: 1 of 2 executable lines ran (50.0%), threshold 50%", "Coverage: ok")
+	// A change on a later line of a multi-line statement counts as the statement's first line,
+	// which is where coverage.py records it: here line 3 continues the statement on line 2.
+	previous := analyze
+	analyze = func(py, dir string, files []string) (pyanalysis.Result, error) {
+		r, err := previous(py, dir, files)
+		f := r.Files["app/sample.py"]
+		f.Statements = [][2]int{{2, 3}}
+		r.Files["app/sample.py"] = f
+		return r, err
+	}
+	write(t, dir, "app/sample.py", strings.Replace(samplePy, "-1\n\n", "-1\n# continued\n", 1))
+	out, err = runIn(t, dir, "coverage", "--diff", "main")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "Changed lines since main: 1 of 1 executable lines ran (100.0%)")
+	analyze = previous
+	write(t, dir, "app/sample.py", changed)
 	write(t, dir, ".quality.yaml", offlineConfig+"coverage:\n  changed-lines: 80\n")
 	out, err = runIn(t, dir, "coverage", "--diff", "main")
 	if !errors.Is(err, errFailed) {
@@ -457,6 +476,15 @@ func TestCommandLine(t *testing.T) {
 	}
 	if out, err := runIn(t, dir, "mutation", "-h"); err != nil || !strings.Contains(out, "-target") {
 		t.Errorf("-h: %v %q", err, out)
+	}
+	if out, _ := runIn(t, dir, "help"); !strings.Contains(out, "# mypy: ignore-errors, # mypy: disable-error-code") {
+		t.Errorf("usage lacks the mypy comments:\n%s", out)
+	}
+	// An empty --diff, from an unset shell variable, must not pass as "no --diff".
+	for _, args := range [][]string{{"check", "--diff", ""}, {"coverage", "--diff="}, {"mutation", "--diff", " "}} {
+		if _, err := runIn(t, dir, args...); err == nil || err.Error() != "--diff needs a ref" {
+			t.Errorf("%q: %v", args, err)
+		}
 	}
 	if _, err := runIn(t, dir, "format", "extra"); err == nil {
 		t.Error("an argument to format was accepted")

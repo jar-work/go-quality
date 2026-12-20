@@ -240,6 +240,13 @@ class FileAnalysis:
                     return True
                 stack.extend(v for v in node.values if isinstance(v, ast.FormattedValue))
                 continue
+            if isinstance(node, ast.FormattedValue):
+                # A format spec is an f-string too, but never next to a plain string: only the
+                # expressions in its replacement fields count.
+                stack.append(node.value)
+                if node.format_spec is not None:
+                    stack.extend(v for v in node.format_spec.values if isinstance(v, ast.FormattedValue))
+                continue
             if self.mutated(node):
                 return True
             for field, value in ast.iter_fields(node):
@@ -335,6 +342,25 @@ class FileAnalysis:
         return text if len(text) <= 80 else text[:77] + "..."
 
 
+def statements(source):
+    """The logical lines that span several physical lines, as [first, last]: a statement, a
+    compound statement's header (if (...):, def f(...):) or a decorator. coverage.py groups lines
+    the same way and records a statement under its first line only."""
+    spans = []
+    first = 0
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.NEWLINE:
+                if first and tok.start[0] != first:
+                    spans.append([first, tok.start[0]])
+                first = 0
+            elif not first and tok.type != tokenize.COMMENT and tok.string.strip():
+                first = tok.start[0]
+    except (tokenize.TokenError, SyntaxError):
+        return []
+    return spans
+
+
 def analyze(path):
     with open(path, encoding="utf-8") as f:
         source = f.read()
@@ -344,7 +370,7 @@ def analyze(path):
         return {"error": "line %s: %s" % (e.lineno, e.msg)}
     fa = FileAnalysis(source, tree)
     fa.visit(tree.body, "", True, None)
-    return {"functions": fa.functions, "suppressions": fa.suppressions()}
+    return {"functions": fa.functions, "suppressions": fa.suppressions(), "statements": statements(source)}
 
 
 def main():

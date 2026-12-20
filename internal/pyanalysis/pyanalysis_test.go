@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -132,6 +133,20 @@ func TestMypyInlineConfig(t *testing.T) {
 	}
 }
 
+func TestStatements(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "m.py", "@deco(\n    1,\n)\ndef f(\n    a,\n):\n    # note\n    x = dict(\n        a=a,\n    )\n"+
+		"    if (\n        a\n    ):\n        return x\n    y = 1 + \\\n        2\n    return \"\"\"a\nb\"\"\"\n")
+	r, err := Analyze(python(t), dir, []string{"m.py"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]int{{1, 3}, {4, 6}, {8, 10}, {11, 13}, {15, 16}, {17, 18}}
+	if got := r.Files["m.py"].Statements; !slices.Equal(got, want) {
+		t.Errorf("statements = %v, want %v", got, want)
+	}
+}
+
 func TestMutableHeuristics(t *testing.T) {
 	dir := t.TempDir()
 	cases := map[string]bool{
@@ -211,6 +226,8 @@ func TestMutableHeuristics(t *testing.T) {
 		`return f"{len('abc')}"` + "\n":      false,
 		`return f"{g('abc')}"` + "\n":        true,
 		`return f"{x}" f"{len('b')}"` + "\n": false,
+		`return f"{x:>{len('abc')}}"` + "\n": false,
+		`return f"{x:{'>'}10}"` + "\n":       true,
 	}
 	var files []string
 	i := 0

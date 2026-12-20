@@ -29,7 +29,8 @@ commands:
   lint          ruff check with the project's configuration, against the baseline
   typecheck     mypy with the project's configuration on source.include, against the baseline
   suppressions  # type: ignore, # noqa, # pragma: no cover, # nosec, # pragma: no mutate,
-                # pyright: ignore, explicit Any and typing.cast in the source, against the baseline
+                # pyright: ignore, # mypy: ignore-errors, # mypy: disable-error-code, explicit
+                Any and typing.cast in the source, against the baseline
                   (lint, typecheck and suppressions take these two flags)
                   --update-baseline  record what was fixed; refuses to add entries
                   --init-baseline    create the baseline when adopting pyquality (fails if one exists)
@@ -132,6 +133,9 @@ func (g *gate) checkCommand(args []string) error {
 	if err := g.parseFlags(fs, args); err != nil {
 		return err
 	}
+	if err := checkDiff(fs, *diff); err != nil {
+		return err
+	}
 	opts := mutmut.Options{Diff: *diff, LockTimeout: *lockTimeout}
 	return shared.RunSteps(g.out, []shared.Step{
 		{Name: "format", Run: g.format},
@@ -145,6 +149,17 @@ func (g *gate) checkCommand(args []string) error {
 		{Name: "crap", Run: g.crap, After: "test", Reason: "tests failed", NotRun: "tests not run"},
 		{Name: "mutation", Run: func() error { return g.mutation(nil, opts) }},
 	}, strings.Split(*skip, ","))
+}
+
+// checkDiff refuses a --diff given with an empty value: from an unset shell variable, it would
+// turn a check of the changed lines into a run that measures none of them and passes.
+func checkDiff(fs *flag.FlagSet, diff string) error {
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "diff" })
+	if given && strings.TrimSpace(diff) == "" {
+		return errors.New("--diff needs a ref")
+	}
+	return nil
 }
 
 // baselineFlags parses --update-baseline and --init-baseline, which exclude each other.
@@ -206,6 +221,9 @@ func (g *gate) coverageCommand(args []string) error {
 	if err := g.parseFlags(fs, args); err != nil {
 		return err
 	}
+	if err := checkDiff(fs, *diff); err != nil {
+		return err
+	}
 	if err := g.test(); err != nil {
 		return err
 	}
@@ -219,6 +237,9 @@ func (g *gate) mutationCommand(args []string) error {
 	diff := fs.String("diff", "", "mutate only the functions changed since this git ref, and untracked files")
 	lockTimeout := fs.Duration("lock-timeout", 0, "give up after waiting this long for the global mutation lock (0 waits forever)")
 	if err := g.parseFlags(fs, args); err != nil {
+		return err
+	}
+	if err := checkDiff(fs, *diff); err != nil {
 		return err
 	}
 	return g.mutation(targets, mutmut.Options{Diff: *diff, LockTimeout: *lockTimeout})

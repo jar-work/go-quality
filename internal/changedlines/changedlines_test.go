@@ -67,7 +67,7 @@ func TestMeasure(t *testing.T) {
 		"app/a.py":       {{From: 2, To: 3}, {From: 5, To: 6}}, // 2 ran, 3 is not executable, 5 missed, 6 excluded
 		"app/b.py":       {{From: 1, To: 0}},                   // untracked: every executable line counts
 		"app/omitted.py": {{From: 1, To: 5}},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,16 +86,26 @@ func TestMeasure(t *testing.T) {
 	if p := r.Percent(); p < 42.85 || p > 42.86 {
 		t.Errorf("percent = %v", p)
 	}
-	if _, err := Measure(dir, cov, map[string][]gitdiff.LineRange{"app/gone.py": {{From: 1, To: 1}}}); err == nil {
+	if _, err := Measure(dir, cov, map[string][]gitdiff.LineRange{"app/gone.py": {{From: 1, To: 1}}}, nil); err == nil {
 		t.Error("an unreadable unmeasured file is not an error")
 	}
-	empty, err := Measure(dir, cov, nil)
+	empty, err := Measure(dir, cov, nil, nil)
 	if err != nil || empty.Executable != 0 || empty.Percent() != 100 {
 		t.Errorf("nothing changed: %+v %v", empty, err)
 	}
-	full, _ := Measure(dir, cov, map[string][]gitdiff.LineRange{"app/a.py": {{From: 1, To: 2}}})
+	full, _ := Measure(dir, cov, map[string][]gitdiff.LineRange{"app/a.py": {{From: 1, To: 2}}}, nil)
 	if full.Percent() != 100 || full.Covered != 2 {
 		t.Errorf("all covered: %+v", full)
+	}
+	// coverage.py records a multi-line statement under its first line: a change on a later line
+	// of the statement counts as its first line, run or not.
+	statements := map[string][][2]int{"app/a.py": {{2, 3}, {5, 6}}, "app/b.py": {{1, 2}}}
+	spans, _ := Measure(dir, cov, map[string][]gitdiff.LineRange{
+		"app/a.py": {{From: 3, To: 3}, {From: 6, To: 6}}, // the second lines of 2 (ran) and 5 (missed)
+		"app/b.py": {{From: 3, To: 3}},                   // a one-line statement: no span reaches it
+	}, statements)
+	if spans.Executable != 3 || spans.Covered != 2 || Ranges(spans.Uncovered["app/a.py"]) != "5" {
+		t.Errorf("multi-line statements: %+v", spans)
 	}
 }
 

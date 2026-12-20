@@ -96,10 +96,16 @@ func (r Result) Percent() float64 {
 }
 
 // Measure counts, among the changed lines of each file (relative to dir), the executable ones
-// and those the tests ran.
-func Measure(dir string, cov Coverage, changed map[string][]gitdiff.LineRange) (Result, error) {
+// and those the tests ran. statements holds, per file, the statements that span several lines
+// as [first, last]: coverage.py records them under their first line, so a change on any of their
+// lines counts as a change of that first line.
+func Measure(dir string, cov Coverage, changed map[string][]gitdiff.LineRange, statements map[string][][2]int) (Result, error) {
 	r := Result{Uncovered: map[string][]int{}}
 	for _, file := range slices.Sorted(maps.Keys(changed)) {
+		last := map[int]int{}
+		for _, s := range statements[file] {
+			last[s[0]] = s[1]
+		}
 		lines, measured := cov[file]
 		var candidates []int
 		if measured {
@@ -114,7 +120,7 @@ func Measure(dir string, cov Coverage, changed map[string][]gitdiff.LineRange) (
 		}
 		slices.Sort(candidates)
 		for _, line := range slices.Compact(candidates) {
-			if !gitdiff.Contains(changed[file], line) {
+			if !changedIn(changed[file], line, max(line, last[line])) {
 				continue
 			}
 			r.Executable++
@@ -126,6 +132,16 @@ func Measure(dir string, cov Coverage, changed map[string][]gitdiff.LineRange) (
 		}
 	}
 	return r, nil
+}
+
+// changedIn reports whether a line from first to last changed.
+func changedIn(ranges []gitdiff.LineRange, first, last int) bool {
+	for line := first; line <= last; line++ {
+		if gitdiff.Contains(ranges, line) {
+			return true
+		}
+	}
+	return false
 }
 
 // codeLines are the lines of a file that are neither blank nor only a comment.

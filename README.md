@@ -468,7 +468,9 @@ Coverage is line coverage from coverage.py's JSON report, kept in the virtualenv
 `pyquality coverage --diff origin/main` (and `check --diff origin/main`) measures the lines of the
 source added or changed since the merge base with the ref, plus files git does not track yet,
 and fails below `coverage.changed-lines` (default 80%). Lines that do not run (blank, comments,
-`else:`) do not count. The lines no test ran are listed. A changed file coverage has no data for
+`else:`) do not count. A statement that spans several lines (a wrapped call, a `def` or `if`
+header split over lines) counts once, at its first line, as coverage.py records it: changing any
+of its lines counts as changing that statement. The lines no test ran are listed. A changed file coverage has no data for
 (omitted in the project's coverage settings) counts as not run. Without `--diff` only the total
 is reported.
 
@@ -492,8 +494,8 @@ pyquality mutation --target app/variants.py --diff origin/main
 - Tests marked `db` never run against mutants: they are slow and belong to the gate. Mark every
   test that needs a database (`@pytest.mark.db`, or `pytestmark` in its module) and register the
   marker in the pytest configuration.
-- Efficacy and mutant coverage are computed as for gremlins. Surviving mutants and those no test
-  covers are both listed, with file, line and the change.
+- Efficacy and mutant coverage are computed as for gremlins. Surviving mutants are listed with
+  file, line and the change (the first 20); mutants no test covers are grouped per function.
 
 mutmut leaves some code alone, and pyquality says so instead of passing quietly:
 

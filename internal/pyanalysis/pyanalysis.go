@@ -57,7 +57,10 @@ type Mark struct {
 type File struct {
 	Functions    []Function `json:"functions"`
 	Suppressions []Mark     `json:"suppressions"`
-	Error        string     `json:"error"`
+	// Statements are the statements, compound statement headers and decorators that span
+	// several lines, as [first, last]: coverage.py records them under their first line.
+	Statements [][2]int `json:"statements"`
+	Error      string   `json:"error"`
 }
 
 // Result maps each analyzed file (relative to the project) to what was found in it.

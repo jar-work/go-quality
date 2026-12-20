@@ -385,7 +385,15 @@ func (g *gate) coverage(diff string) error {
 	if err != nil {
 		return err
 	}
-	r, err := changedlines.Measure(g.dir, cov, changed)
+	analysis, err := g.analyzed()
+	if err != nil {
+		return err
+	}
+	statements := map[string][][2]int{}
+	for file, a := range analysis.Files {
+		statements[file] = a.Statements
+	}
+	r, err := changedlines.Measure(g.dir, cov, changed, statements)
 	if err != nil {
 		return err
 	}
