@@ -1,4 +1,4 @@
-// Package tools pins the external tools goquality runs.
+// Package tools pins the external tools goquality, tsquality and pyquality run.
 //
 // The Go tools are invoked with `go run pkg@version`: upgrading one here upgrades it in every
 // repository on its next goquality release. hadolint and trivy are not Go programs, so they must
@@ -34,6 +34,35 @@ const (
 	StrykerVites = "@stryker-mutator/vitest-runner"
 	StrykerTSC   = "@stryker-mutator/typescript-checker"
 )
+
+// pyquality's tools. They import the project and its dependencies (pytest, coverage, mypy, mutmut)
+// or read its configuration (ruff), so they are pinned in the project's requirements-dev.txt and
+// run from its virtualenv: pyquality warns when an installed version differs.
+var Python = []PythonPackage{
+	{Name: "ruff", Version: "0.17.8"},
+	{Name: "mypy", Version: "2.5.0"},
+	{Name: "pytest", Version: "9.2.0"},
+	{Name: "coverage", Version: "7.18.0"},
+	{Name: "mutmut", Version: "3.10.0"},
+}
+
+// PythonPackage is a package pinned in a project's requirements-dev.txt.
+type PythonPackage struct {
+	Name, Version string
+}
+
+// Pin is the requirements line that installs the pinned version.
+func (p PythonPackage) Pin() string { return p.Name + "==" + p.Version }
+
+// PythonPin returns the pinned package called name.
+func PythonPin(name string) (PythonPackage, bool) {
+	for _, p := range Python {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return PythonPackage{}, false
+}
 
 // Binary is an external tool that must be on PATH.
 type Binary struct {

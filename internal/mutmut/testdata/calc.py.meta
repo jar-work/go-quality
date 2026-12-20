@@ -1,0 +1,138 @@
+{
+    "exit_code_by_key": {
+        "app.calc.x_add__mutmut_1": 0,
+        "app.calc.x_add__mutmut_2": 1,
+        "app.calc.x_add__mutmut_3": 0,
+        "app.calc.x_add__mutmut_4": 1,
+        "app.calc.x_sign__mutmut_1": null,
+        "app.calc.x_sign__mutmut_2": null,
+        "app.calc.x_sign__mutmut_3": null,
+        "app.calc.x_sign__mutmut_4": null,
+        "app.calc.x_sign__mutmut_5": null,
+        "app.calc.x_sign__mutmut_6": null,
+        "app.calc.x_sign__mutmut_7": null,
+        "app.calc.x_sign__mutmut_8": null,
+        "app.calc.x_sign__mutmut_9": null,
+        "app.calc.x_sign__mutmut_10": null,
+        "app.calc.xǁBoxǁ__init____mutmut_1": null,
+        "app.calc.xǁBoxǁbigger__mutmut_1": null
+    },
+    "hash_by_function_name": {
+        "x_add": "4284c16c0f1a",
+        "x_sign": "c6865e161e04",
+        "xǁBoxǁ__init__": "6886bc42b7c1",
+        "xǁBoxǁbigger": "ef98d5d4bec6"
+    },
+    "type_check_error_by_key": {},
+    "durations_by_key": {
+        "app.calc.x_add__mutmut_1": 0.0869,
+        "app.calc.x_add__mutmut_2": 0.089407,
+        "app.calc.x_add__mutmut_3": 0.080142,
+        "app.calc.x_add__mutmut_4": 0.081407
+    },
+    "estimated_durations_by_key": {
+        "app.calc.x_add__mutmut_1": 0.0002840000088326633,
+        "app.calc.x_add__mutmut_2": 0.0002840000088326633,
+        "app.calc.x_add__mutmut_3": 0.0002840000088326633,
+        "app.calc.x_add__mutmut_4": 0.0002840000088326633
+    },
+    "source_span_by_key": {
+        "app.calc.x_add__mutmut_1": [
+            5,
+            11,
+            5,
+            28
+        ],
+        "app.calc.x_add__mutmut_2": [
+            5,
+            11,
+            5,
+            16
+        ],
+        "app.calc.x_add__mutmut_3": [
+            5,
+            19,
+            5,
+            28
+        ],
+        "app.calc.x_add__mutmut_4": [
+            5,
+            19,
+            5,
+            20
+        ],
+        "app.calc.x_sign__mutmut_1": [
+            9,
+            8,
+            9,
+            12
+        ],
+        "app.calc.x_sign__mutmut_2": [
+            9,
+            11,
+            9,
+            12
+        ],
+        "app.calc.x_sign__mutmut_3": [
+            10,
+            15,
+            10,
+            25
+        ],
+        "app.calc.x_sign__mutmut_4": [
+            10,
+            15,
+            10,
+            25
+        ],
+        "app.calc.x_sign__mutmut_5": [
+            11,
+            8,
+            11,
+            12
+        ],
+        "app.calc.x_sign__mutmut_6": [
+            11,
+            11,
+            11,
+            12
+        ],
+        "app.calc.x_sign__mutmut_7": [
+            12,
+            15,
+            12,
+            25
+        ],
+        "app.calc.x_sign__mutmut_8": [
+            12,
+            15,
+            12,
+            25
+        ],
+        "app.calc.x_sign__mutmut_9": [
+            13,
+            11,
+            13,
+            17
+        ],
+        "app.calc.x_sign__mutmut_10": [
+            13,
+            11,
+            13,
+            17
+        ],
+        "app.calc.xǁBoxǁ__init____mutmut_1": [
+            18,
+            8,
+            18,
+            24
+        ],
+        "app.calc.xǁBoxǁbigger__mutmut_1": [
+            21,
+            24,
+            21,
+            37
+        ]
+    },
+    "removed_span_by_key": {}
+}

@@ -46,3 +46,19 @@ func TestCheckInstalledBinary(t *testing.T) {
 		t.Errorf("failing --version: %v", err)
 	}
 }
+
+func TestPythonPins(t *testing.T) {
+	want := map[string]string{"ruff": "0.17.8", "mypy": "2.5.0", "pytest": "9.2.0", "coverage": "7.18.0", "mutmut": "3.10.0"}
+	if len(Python) != len(want) {
+		t.Errorf("pins = %v", Python)
+	}
+	for name, version := range want {
+		p, ok := PythonPin(name)
+		if !ok || p.Version != version || p.Pin() != name+"=="+version {
+			t.Errorf("%s = %+v %v", name, p, ok)
+		}
+	}
+	if _, ok := PythonPin("pytest-cov"); ok {
+		t.Error("an unpinned package was found")
+	}
+}

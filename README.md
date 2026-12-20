@@ -22,7 +22,8 @@ Each check also runs on its own: `goquality crap`, `goquality mutation`, ... Use
 `goquality check --skip mutation` for a fast local run and keep mutation for CI.
 
 For TypeScript projects, the same repository ships `tsquality`: see
-[TypeScript projects](#typescript-projects-tsquality).
+[TypeScript projects](#typescript-projects-tsquality). For Python projects it ships `pyquality`:
+see [Python projects](#python-projects-pyquality).
 
 ## Mutation testing without freezing the machine
 
@@ -393,6 +394,178 @@ Go settings (`gosec`, `mutation.packages`, `arch`...) are refused, as are unknow
 `--update-baseline` on `crap` and `suppressions` records improvements and refuses to add or raise
 entries.
 
+## Python projects: pyquality
+
+`pyquality` is the same gate for a Python project (a FastAPI service, say): baselines that only
+shrink, thresholds per target, and the machine-wide mutation lock. Run it from the directory that
+holds `pyproject.toml` or `requirements.txt`:
+
+```
+pyquality check
+```
+
+runs, in order:
+
+| Check | Question it answers | How |
+| --- | --- | --- |
+| `format` | Is the code formatted? | `ruff format --check` |
+| `lint` | Does ruff find problems? | `ruff check` with the project's ruff configuration, against a baseline |
+| `typecheck` | Does the code type-check? | mypy with the project's configuration on `source.include`, against a baseline |
+| `suppressions` | Where does the code switch the checks off? | `# type: ignore`, `# pyright: ignore`, `# noqa`, `# nosec`, `# pragma: no cover`, `# pragma: no mutate`, explicit `typing.Any` and `typing.cast`, against a baseline |
+| `security` | Vulnerable dependencies? Unsafe code? Committed secrets? Unsafe Dockerfiles? | osv-scanner on the packages installed in the virtualenv, ruff's `S` (bandit) rules whatever the project selects, gitleaks, hadolint, trivy, GQ001 |
+| `test` | Do the tests pass? | pytest under coverage |
+| `coverage` | Do the tests run the lines that changed? | the share of the lines changed since `--diff <ref>` that ran, against `coverage.changed-lines` |
+| `crap` | Which functions are complex *and* untested? | the same CRAP as goquality, per function |
+| `mutation` | Would the tests catch a bug? | mutmut, per target, against that target's thresholds |
+
+```
+go install github.com/jar-work/go-quality/cmd/pyquality@v1.2.0
+```
+
+The tools run from the project's virtualenv (`python:` in `.quality.yaml`, default
+`.venv/bin/python`), as `python -m <tool>`, so they import the project and its dependencies.
+Install them there at the versions pyquality is pinned to, from a `requirements-dev.txt`:
+
+```
+ruff==0.17.8
+mypy==2.5.0
+pytest==9.2.0
+coverage==7.18.0
+mutmut==3.10.0
+```
+
+```
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+```
+
+pyquality fails when one is missing and warns when its version differs from the pinned one.
+osv-scanner runs with `go run`, so `go` must be on PATH. pyquality starts no database or other
+service: tests that need one bring their own fixture (see [Mutation testing with
+mutmut](#mutation-testing-with-mutmut) for how mutation leaves them out).
+
+### What is analyzed
+
+`source.include` (default `src`) selects the Python files; tests (`tests/`, `test_*.py`,
+`*_test.py`, `conftest.py`), hidden directories, virtualenvs, `build`, `dist` and `mutants` are
+always left out, and `source.exclude` adds glob patterns. The same files are scored for CRAP,
+checked for suppressions and unsafe code, and mutated. `format` and `lint` run on the whole
+project, as ruff's own configuration selects.
+
+pyquality reads them with its own analyzer (embedded in the binary, standard library only), run
+by the virtualenv's Python. It only reports facts: functions, their ranges and complexity, which
+of them mutmut mutates, and the suppressions.
+
+Complexity is cyclomatic: 1 plus one per `if`, `elif`, `for`, `while`, `except`, conditional
+expression, extra operand of `and`/`or`, comprehension and its `if`s, and `case` (but a `case _`).
+A function nested in another counts toward the outermost one. Functions are named
+`function`, `Class.method` (`#2`... for a repeated name); the baseline key is `<file>:<name>`.
+Coverage is line coverage from coverage.py's JSON report, kept in the virtualenv
+(`.venv/.cache/pyquality`) whatever the project's own coverage settings write.
+
+### Coverage of the changed lines
+
+`pyquality coverage --diff origin/main` (and `check --diff origin/main`) measures the lines of the
+source added or changed since the merge base with the ref, plus files git does not track yet,
+and fails below `coverage.changed-lines` (default 80%). Lines that do not run (blank, comments,
+`else:`) do not count. The lines no test ran are listed. A changed file coverage has no data for
+(omitted in the project's coverage settings) counts as not run. Without `--diff` only the total
+is reported.
+
+### Mutation testing with mutmut
+
+mutmut takes the same machine-wide lock as gremlins and Stryker: one mutation run at a time on
+the machine, Go, TypeScript or Python. It runs under `taskpolicy -b` on macOS, always with
+`--max-children` set to `mutation.workers` (default 2; mutmut's default is one per CPU), and in a
+copy of the project (the files git lists, without the virtualenv), so its `mutants/` directory
+never appears in the worktree. pyquality writes mutmut's configuration for each run and refuses a
+project that configures mutmut itself (`[tool.mutmut]`, or `[mutmut]` in `setup.cfg`).
+
+```
+pyquality mutation --target app/variants.py --diff origin/main
+```
+
+- `--target <path>` (repeatable) mutates only that directory or file; one that is not configured
+  is reported without failing, and one that contains configured targets is refused.
+- `--diff <ref>` mutates only the functions that contain a line changed since the merge base with
+  the ref, and whole files git does not track yet. A target with nothing changed does not run.
+- Tests marked `db` never run against mutants: they are slow and belong to the gate. Mark every
+  test that needs a database (`@pytest.mark.db`, or `pytestmark` in its module) and register the
+  marker in the pytest configuration.
+- Efficacy and mutant coverage are computed as for gremlins. Surviving mutants and those no test
+  covers are both listed, with file, line and the change.
+
+mutmut leaves some code alone, and pyquality says so instead of passing quietly:
+
+- **Decorated functions are not mutated** (but for `@staticmethod` and `@classmethod`): a FastAPI
+  route, a pytest fixture, anything under `@lru_cache`. Keep the logic in a plain function and
+  keep the route thin: with `--diff`, a changed decorated function is listed as `not mutated`.
+- Module-level code, methods of nested classes and of `Protocol` classes, functions inside `if`
+  or `try` blocks, `len()`/`isinstance()` calls and type annotations are not mutated either.
+  Changed module-level lines are listed as `not mutated`.
+- pyquality selects mutants by the names mutmut gives them. When mutmut creates no mutant for a
+  selected function that has code it mutates, the target fails: the names did not match, and
+  nothing was checked. A function under `# pragma: no mutate` may have none.
+
+### Configuration
+
+```yaml
+python: .venv/bin/python                    # default
+source:
+  include: [app]                            # default [src]
+  exclude: ['app/generated/**']             # added to the built-in exclusions
+
+format: {disabled: false}
+lint: {baseline: quality/ruff-baseline.txt}                    # default
+typecheck: {baseline: quality/mypy-baseline.txt}               # default
+suppressions: {baseline: quality/suppressions-baseline.txt}    # default
+
+coverage:
+  changed-lines: 80                         # default 80 (percent)
+
+crap:
+  max: 30                                   # default 30
+  baseline: quality/crap-baseline.txt       # default
+
+mutation:
+  workers: 2                                # default 2 (mutmut's --max-children)
+  timeout-multiplier: 15                    # default 15 (mutmut's timeout_multiplier)
+  timeout-constant: 1                       # default 1 (seconds)
+  process-isolation: fork                   # default fork; forkserver or spawn when fork crashes
+  targets:
+    - path: app/variants.py                 # a directory or a file
+      efficacy: 100
+      mutant-coverage: 80
+
+security:
+  osv: {baseline: quality/osv-baseline.txt}                    # needs the network
+  code: {baseline: quality/code-security-baseline.txt}
+  gitleaks: {baseline: quality/gitleaks-baseline.txt}
+  hadolint: {level: warning}
+  trivy: {targets: [{path: .}]}
+  dockerignore: {}
+```
+
+Go and TypeScript settings (`gosec`, `mutation.packages`, `mutation.concurrency`...) are refused,
+as are unknown keys.
+
+### Adopting pyquality in a project
+
+1. Add `requirements-dev.txt` with the pins above, create the virtualenv, and add `.venv/` to
+   `.gitignore`. Select ruff's rules in `pyproject.toml` (`[tool.ruff.lint] select = [...]`) and
+   configure mypy there too; pyquality uses that configuration.
+2. Run `ruff format` once and commit the result, or disable `format`.
+3. `pyquality lint --init-baseline`, `pyquality typecheck --init-baseline`, `pyquality
+   suppressions --init-baseline` and `pyquality crap --init-baseline` record today's debt (they
+   refuse when a baseline exists).
+4. Record existing osv-scanner and code findings in their baselines, each with a reason. A
+   vulnerability with a fixed version is better fixed.
+5. Mark the tests that need a database `db`, then add mutation targets one at a time, at their
+   current scores.
+
+`--update-baseline` on `lint`, `typecheck`, `suppressions` and `crap` records improvements and
+refuses to add or raise entries.
+
 ## For AI agents
 
 Add this to the repository's `CLAUDE.md` (or equivalent):
@@ -420,11 +593,28 @@ In a TypeScript project:
 - A gitleaks or public-env-secret finding means a secret is exposed: stop and tell the user. Do not baseline it.
 ```
 
+In a Python project:
+
+```markdown
+## Quality gate
+- Before finishing, run `pyquality check --skip mutation --diff origin/main` from the project root. It must pass.
+- If lint, typecheck or suppressions report FIXED, or CRAP reports IMPROVED, run that check with `--update-baseline` and commit the baseline with your change.
+- Never add `# type: ignore`, `# noqa`, `# nosec`, `# pragma: no cover`, `Any` or `cast` to pass a check: type the value or fix the code.
+- Never add entries or raise values in `quality/*-baseline.txt`, and never lower thresholds in `.quality.yaml`.
+- Keep logic in plain functions and routes thin: mutmut does not mutate decorated functions.
+- If mutation testing reports SURVIVED or NO COVERAGE mutants in code you touched, write tests that kill them.
+- Never call mutmut directly: use `pyquality mutation --target <path> --diff <ref>`. It shares goquality's machine-wide lock; if it says it is waiting for the lock, wait.
+- A gitleaks finding means a secret was committed: stop and tell the user. Do not baseline it.
+```
+
 ## Developing
 
 goquality passes its own gate: `go run ./cmd/goquality check` from the repository root.
 
-`cmd/goquality` and `cmd/tsquality` share `internal/shared` (steps, verdicts, reports, the CRAP
-baseline workflow, the container and gitleaks checks), the baselines in `internal/findings` and
-`internal/crap`, and the lock. tsquality's analyzer is `internal/tsanalysis/analyzer.js`: it only
-reports facts (functions, ranges, complexity, marks); every decision is made in Go.
+`cmd/goquality`, `cmd/tsquality` and `cmd/pyquality` share `internal/shared` (steps, verdicts,
+reports, the CRAP and generated-baseline workflows, the container and gitleaks checks), the
+baselines in `internal/findings` and `internal/crap`, the lock, and `internal/gitdiff` (the lines
+changed since a ref). tsquality's analyzer is `internal/tsanalysis/analyzer.js` and pyquality's
+is `internal/pyanalysis/analyzer.py`: they only report facts (functions, ranges, complexity,
+marks); every decision is made in Go. pyquality's tests that run the analyzer need `python3`
+(3.12 or later) on PATH and are skipped without it.

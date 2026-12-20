@@ -7,12 +7,12 @@ arch:
     - package: '^{module}/internal/'
       deny: '^{module}/cmd/'
       reason: the engine does not depend on the CLI
-    - package: '^{module}/internal/(config|execx|tools|lock|node|findings)$'
-      deny: '^{module}/internal/(crap|mutation|arch|security|container|shared|osv|stryker|tsanalysis|tscrap|tssource)$'
+    - package: '^{module}/internal/(config|execx|tools|lock|node|findings|gitdiff|python)$'
+      deny: '^{module}/internal/(crap|mutation|arch|security|container|shared|osv|stryker|tsanalysis|tscrap|tssource|pyanalysis|pycrap|pysource|pytools|changedlines|mutmut)$'
       reason: shared building blocks do not depend on the checks
-    - package: '^{module}/internal/(arch|security|container|crap|osv|tsanalysis|tssource|tscrap|stryker|mutation)$'
+    - package: '^{module}/internal/(arch|security|container|crap|osv|tsanalysis|tssource|tscrap|stryker|mutation|pyanalysis|pysource|pycrap|pytools|changedlines|mutmut)$'
       deny: '^{module}/internal/shared$'
-      reason: shared composes the checks for both commands, not the other way around
+      reason: shared composes the checks for the commands, not the other way around
 
 # Every package kills all of its covered mutants; mutant coverage is set at today's level.
 mutation:
@@ -33,3 +33,11 @@ mutation:
     - {path: ./internal/osv, efficacy: 100, mutant-coverage: 100}
     - {path: ./internal/stryker, efficacy: 100, mutant-coverage: 100}
     - {path: ./internal/node, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/gitdiff, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/python, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/pysource, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/pyanalysis, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/pytools, efficacy: 100, mutant-coverage: 85}
+    - {path: ./internal/changedlines, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/pycrap, efficacy: 100, mutant-coverage: 100}
+    - {path: ./internal/mutmut, efficacy: 100, mutant-coverage: 92}
