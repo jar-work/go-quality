@@ -168,8 +168,14 @@ func reportTarget(out io.Writer, res mutmut.Result, t mutationTarget, diff strin
 	}
 	fmt.Fprintf(out, "   killed %d, survived %d, no coverage %d, timed out %d, caught by type check %d, skipped %d: efficacy %.2f%%, mutant coverage %.2f%%\n",
 		s.Killed, s.Lived, s.NotCovered, s.TimedOut, s.NotViable, s.Skipped, s.Efficacy, s.MutantCoverage)
-	evaluated, suggestions := mutation.Evaluate(s, t.cfg)
-	problems := append(res.Problems, evaluated...)
+	problems := res.Problems
+	var suggestions []string
+	if !res.Nothing {
+		// Thresholds judge mutants; with none to run their verdict would blame the tests.
+		var evaluated []string
+		evaluated, suggestions = mutation.Evaluate(s, t.cfg)
+		problems = append(problems, evaluated...)
+	}
 	if t.reportOnly {
 		for _, p := range problems {
 			fmt.Fprintln(out, "   warning:", p)

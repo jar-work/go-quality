@@ -557,12 +557,13 @@ func TestRunWholeTarget(t *testing.T) {
 	if got := strings.Join(res.NotMutated, "\n"); got != "1 function: not mutated: mutmut skips decorated functions (keep the logic in a plain function the handler calls)" {
 		t.Errorf("not mutated = %q", got)
 	}
-	// Nothing mutmut mutates in the whole target: it does not run, and the empty result fails
-	// the target's thresholds.
+	// Nothing mutmut mutates in the whole target: it does not run, and the target fails for
+	// that reason.
 	none := map[string]pyanalysis.File{"app/calc.py": {Functions: []pyanalysis.Function{{Name: "route", Key: "x_route"}}}}
 	os.Remove(filepath.Join(log, "args"))
 	res, err = Run(dir, python, cfg, target, []string{"app/calc.py"}, none, Options{LockDir: t.TempDir()}, nil)
-	if err != nil || !res.Summary.Empty() {
+	if err != nil || !res.Summary.Empty() || !res.Nothing || len(res.Problems) != 1 ||
+		res.Problems[0] != "app/calc.py has no function mutmut mutates (decorated, or nothing to mutate; module-level code is never mutated): remove it from mutation.targets" {
 		t.Errorf("nothing mutable: %+v %v", res, err)
 	}
 	if _, err := os.Stat(filepath.Join(log, "args")); err == nil {

@@ -140,8 +140,9 @@ func (g *gate) checkCommand(args []string) error {
 		{Name: "suppressions", Run: g.suppressions},
 		{Name: "security", Run: g.security},
 		{Name: "test", Run: g.test},
-		{Name: "coverage", Run: func() error { return g.coverage(*diff) }, After: "test", Reason: "tests failed"},
-		{Name: "crap", Run: g.crap, After: "test", Reason: "tests failed"},
+		// Both read the report the tests write: with test skipped it may be stale.
+		{Name: "coverage", Run: func() error { return g.coverage(*diff) }, After: "test", Reason: "tests failed", NotRun: "tests not run"},
+		{Name: "crap", Run: g.crap, After: "test", Reason: "tests failed", NotRun: "tests not run"},
 		{Name: "mutation", Run: func() error { return g.mutation(nil, opts) }},
 	}, strings.Split(*skip, ","))
 }

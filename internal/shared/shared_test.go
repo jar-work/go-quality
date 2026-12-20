@@ -94,6 +94,19 @@ func TestRunSteps(t *testing.T) {
 		t.Errorf("a failed check is reported as an error:\n%s", out.String())
 	}
 
+	// A step that reads what a skipped step produces is skipped only when it says why.
+	out.Reset()
+	ran = nil
+	coverage := step("coverage", nil)
+	coverage.After, coverage.Reason, coverage.NotRun = "test", "tests failed", "tests not run"
+	crapStep.Run = func() error { ran = append(ran, "crap"); return nil }
+	if err := RunSteps(&out, []Step{step("test", nil), coverage, crapStep}, []string{"test"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(ran, ",") != "crap" || !strings.Contains(out.String(), "== coverage (skipped: tests not run)") {
+		t.Errorf("ran %v:\n%s", ran, out.String())
+	}
+
 	out.Reset()
 	if err := RunSteps(&out, []Step{step("crap", nil)}, nil); err != nil || !strings.HasSuffix(out.String(), "\nQuality: ok\n") {
 		t.Errorf("passing run: %v\n%s", err, out.String())

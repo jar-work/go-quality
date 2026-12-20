@@ -84,6 +84,9 @@ type Result struct {
 	Unchanged bool
 	// NotMutated lists what of the target (with a diff, of what changed) mutmut leaves alone.
 	NotMutated []string
+	// Nothing: without a diff, the target has no function mutmut mutates, so mutmut did not
+	// run; Problems says so.
+	Nothing bool
 	// Problems fail the target: mutants that crashed or were not checked, functions mutmut
 	// created no mutant for.
 	Problems []string
@@ -128,8 +131,13 @@ func Run(dir, python string, cfg config.PyMutation, target config.MutationPackag
 		return Result{}, err
 	}
 	// Nothing mutmut would mutate: running it would only fail ("no mutant matches").
-	if (opts.Diff != "" && len(sel.globs) == 0) || (opts.Diff == "" && !anyMayMutate(files, analysis)) {
+	if opts.Diff != "" && len(sel.globs) == 0 {
 		return Result{NotMutated: sel.notMutated}, nil
+	}
+	if opts.Diff == "" && !anyMayMutate(files, analysis) {
+		return Result{NotMutated: sel.notMutated, Nothing: true, Problems: []string{fmt.Sprintf(
+			"%s has no function mutmut mutates (decorated, or nothing to mutate; module-level code is never mutated): remove it from mutation.targets",
+			target.Path)}}, nil
 	}
 	// The run mutates the tree as it is now, whatever changes while it waits for the lock: the
 	// selection above was made from it.

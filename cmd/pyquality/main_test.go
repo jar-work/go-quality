@@ -380,6 +380,16 @@ func TestCoverageOfChangedLines(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	contains(t, out, "No executable line of the source changed since HEAD.", "Coverage: ok")
+	// Without the tests, coverage would read the last run's report, which may not match the code.
+	write(t, dir, "app/untested.py", "def f():\n    return 1\n")
+	out, err = runIn(t, dir, "check", "--skip", "format,lint,typecheck,suppressions,security,test,mutation", "--diff", "HEAD")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "== coverage (skipped: tests not run)", "== crap (skipped: tests not run)")
+	if strings.Contains(out, "Coverage:") || strings.Contains(out, "CRAP:") {
+		t.Errorf("coverage or crap ran without the tests:\n%s", out)
+	}
 	if _, err := runIn(t, dir, "coverage", "--diff", "no-such-ref"); err == nil {
 		t.Error("an unknown ref is not an error")
 	}
@@ -540,6 +550,12 @@ func TestMutationJudgesConfiguredTargets(t *testing.T) {
 	fakeMutmut(t, map[string]mutmut.Result{"app": {NotMutated: []string{"app/sample.py:route: no code mutmut mutates"}}}, nil)
 	if out, err := runIn(t, dir, "mutation", "--diff", "main"); err != nil || !strings.Contains(out, "no function mutmut mutates changed since main: nothing to check") {
 		t.Errorf("nothing mutable changed: %v\n%s", err, out)
+	}
+	// A configured target with nothing mutmut mutates fails for that reason, not for its tests.
+	nothing := "app has no function mutmut mutates (decorated, or nothing to mutate; module-level code is never mutated): remove it from mutation.targets"
+	fakeMutmut(t, map[string]mutmut.Result{"app": {Nothing: true, Problems: []string{nothing}}}, nil)
+	if out, err := runIn(t, dir, "mutation"); !errors.Is(err, errFailed) || !strings.Contains(out, "FAILED: "+nothing) || strings.Contains(out, "no mutant ran against a test") {
+		t.Errorf("nothing to mutate: %v\n%s", err, out)
 	}
 	fakeMutmut(t, nil, map[string]error{"app": errors.New("mutmut exited 1: clean tests failed")})
 	if out, err := runIn(t, dir, "mutation"); !errors.Is(err, errFailed) || !strings.Contains(out, "FAILED: mutmut exited 1: clean tests failed") {

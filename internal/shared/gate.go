@@ -67,6 +67,9 @@ type Step struct {
 	// After names a step whose failure skips this one, as crap reads what test produced;
 	// Reason says why in the output ("tests failed").
 	After, Reason string
+	// NotRun, when set, also skips this step when After is in the skip list, and says why
+	// ("tests not run"): what After would have produced may be stale.
+	NotRun string
 }
 
 // RunSteps runs every step not in skip, even after one fails, so a single run shows all that
@@ -79,6 +82,8 @@ func RunSteps(out io.Writer, steps []Step, skip []string) error {
 			fmt.Fprintf(out, "\n== %s (skipped)\n", step.Name)
 		case step.After != "" && slices.Contains(failed, step.After):
 			fmt.Fprintf(out, "\n== %s (skipped: %s)\n", step.Name, step.Reason)
+		case step.NotRun != "" && slices.Contains(skip, step.After):
+			fmt.Fprintf(out, "\n== %s (skipped: %s)\n", step.Name, step.NotRun)
 		default:
 			fmt.Fprintf(out, "\n== %s\n", step.Name)
 			if err := step.Run(); err != nil {
