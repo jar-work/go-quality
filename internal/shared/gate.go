@@ -77,12 +77,13 @@ type Step struct {
 func RunSteps(out io.Writer, steps []Step, skip []string) error {
 	var failed []string
 	for _, step := range steps {
+		notRun := step.NotRun != "" && slices.Contains(skip, step.After)
 		switch {
 		case slices.Contains(skip, step.Name):
 			fmt.Fprintf(out, "\n== %s (skipped)\n", step.Name)
 		case step.After != "" && slices.Contains(failed, step.After):
 			fmt.Fprintf(out, "\n== %s (skipped: %s)\n", step.Name, step.Reason)
-		case step.NotRun != "" && slices.Contains(skip, step.After):
+		case notRun:
 			fmt.Fprintf(out, "\n== %s (skipped: %s)\n", step.Name, step.NotRun)
 		default:
 			fmt.Fprintf(out, "\n== %s\n", step.Name)
