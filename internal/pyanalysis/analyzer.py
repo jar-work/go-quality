@@ -24,6 +24,7 @@ COMMENT_RULES = [
     ("noqa", re.compile(r"\bnoqa\b", re.IGNORECASE)),
     ("nosec", re.compile(r"\bnosec\b")),
     ("no-cover", re.compile(r"\bpragma:\s*no\s*cover\b")),
+    ("mypy-ignore", re.compile(r"\bmypy:\s*(ignore-errors|disable-error-code)")),
     ("no-mutate", re.compile(r"pragma:.*no mutate")),  # as mutmut reads them
 ]
 
@@ -44,6 +45,9 @@ SWAPPED_BINOPS = (
     ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.LShift, ast.RShift,
     ast.BitAnd, ast.BitOr, ast.BitXor, ast.Pow,
 )
+# Absent before Python 3.12, which tokenizes a whole f-string as one STRING.
+FSTRING_START = getattr(tokenize, "FSTRING_START", -1)
+FSTRING_END = getattr(tokenize, "FSTRING_END", -1)
 SEPARATOR = "\u01c1"  # mutmut's class separator in mutant names: xǁClassǁmethod
 
 
@@ -172,11 +176,7 @@ class FileAnalysis:
             key = "x" + SEPARATOR + cls.name + SEPARATOR + func.name
         else:
             return "", "not a module-level function or a method of a module-level class"
-        if func.decorator_list and not (
-            len(func.decorator_list) == 1
-            and isinstance(func.decorator_list[0], ast.Name)
-            and func.decorator_list[0].id in ("staticmethod", "classmethod")
-        ):
+        if self.decorated(func):
             return key, "decorated"
         if func.name in NEVER_MUTATED_NAMES:
             return key, "a method mutmut never mutates"
@@ -186,6 +186,20 @@ class FileAnalysis:
             if func.name in ENUM_HOOKS and any(self.base_name(b) in ENUM_BASES for b in cls.bases):
                 return key, "an Enum hook"
         return key, ""
+
+    @staticmethod
+    def decorated(func):
+        """Whether mutmut skips func for its decorators: any but a lone staticmethod or classmethod."""
+        return bool(func.decorator_list) and not (
+            len(func.decorator_list) == 1
+            and isinstance(func.decorator_list[0], ast.Name)
+            and func.decorator_list[0].id in ("staticmethod", "classmethod")
+        )
+
+    @staticmethod
+    def simple_defaults(args):
+        """The default values mutmut mutates: a name, a number or a string. It skips the others."""
+        return [d for d in args.defaults + args.kw_defaults if isinstance(d, (ast.Constant, ast.Name))]
 
     def standalone(self, line):
         return line <= len(self.lines) and self.lines[line - 1].lstrip().startswith("#")
@@ -208,11 +222,16 @@ class FileAnalysis:
         stack = list(func.body)
         if stack and isinstance(stack[0], ast.Expr) and isinstance(stack[0].value, ast.Constant) and isinstance(stack[0].value.value, str):
             stack.pop(0)  # docstring
-        # mutmut mutates a default only when it is a name, a number or a string.
-        stack.extend(d for d in func.args.defaults + func.args.kw_defaults if isinstance(d, (ast.Constant, ast.Name)))
+        stack.extend(self.simple_defaults(func.args))
         while stack:
             node = stack.pop()
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in NEVER_MUTATED_CALLS:
+                continue
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                # mutmut skips a nested function as it skips a top-level one, with everything in it.
+                if not self.decorated(node) and node.name not in NEVER_MUTATED_NAMES:
+                    stack.extend(node.body)
+                    stack.extend(self.simple_defaults(node.args))
                 continue
             if isinstance(node, ast.JoinedStr):
                 # The text of an f-string is never mutated, only the expressions in it; an
@@ -261,19 +280,27 @@ class FileAnalysis:
                 return True
             if isinstance(node.func, ast.Attribute) and node.func.attr in SPLIT_METHODS:
                 return len(node.args) + len(node.keywords) == 2 or any(k.arg == "maxsplit" for k in node.keywords)
-            return isinstance(node.func, ast.Name) and node.func.id == "dict" and bool(node.keywords)
+            # dict(a=...) renames a; dict(**kw) has no name to rename.
+            return isinstance(node.func, ast.Name) and node.func.id == "dict" and any(k.arg for k in node.keywords)
         return False
 
     def plain_string_in(self, node):
-        """Whether the source of an f-string node holds a plain string literal (not triple-quoted)."""
+        """Whether the source of an f-string node holds a plain string literal (not triple-quoted) next
+        to it, outside its replacement fields: f"a{x}" "b" does, f"{g('b')}" does not (the expressions
+        are walked on their own)."""
         segment = ast.get_source_segment(self.source, node) or ""
         try:
             tokens = list(tokenize.generate_tokens(io.StringIO(segment).readline))
         except (tokenize.TokenError, SyntaxError):
             return False
+        depth = 0  # Python 3.12 tokenizes f-strings as FSTRING_START ... FSTRING_END
         for tok in tokens:
-            if tok.type != tokenize.STRING:
-                continue  # Python 3.12 tokenizes f-strings as FSTRING_START ... FSTRING_END
+            if tok.type == FSTRING_START:
+                depth += 1
+            elif tok.type == FSTRING_END:
+                depth -= 1
+            if tok.type != tokenize.STRING or depth:
+                continue
             prefix = tok.string[: len(tok.string) - len(tok.string.lstrip("rRbBuUfF"))]
             body = tok.string[len(prefix):]
             if "f" not in prefix.lower() and not body.startswith(('"""', "'''")):

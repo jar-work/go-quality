@@ -121,6 +121,17 @@ func TestSuppressions(t *testing.T) {
 	}
 }
 
+func TestMypyInlineConfig(t *testing.T) {
+	marks := analyzeTestdata(t, "app/mypy_ignore.py").Files["app/mypy_ignore.py"].Suppressions
+	want := []Mark{
+		{"mypy-ignore", 1, "# mypy: ignore-errors"},
+		{"mypy-ignore", 5, `# mypy: disable-error-code="return-value"`},
+	}
+	if len(marks) != len(want) || marks[0] != want[0] || marks[1] != want[1] {
+		t.Errorf("marks = %+v, want %+v", marks, want)
+	}
+}
+
 func TestMutableHeuristics(t *testing.T) {
 	dir := t.TempDir()
 	cases := map[string]bool{
@@ -180,6 +191,26 @@ func TestMutableHeuristics(t *testing.T) {
 		"def f(x=g(1)):\n    return x\n":   false,
 		"def f(x=SOME):\n    return x\n":   false,
 		"def f(x=f'{a}'):\n    return x\n": false,
+		// mutmut skips a decorated nested function, or one it never mutates, with all it holds.
+		"def f(fn):\n    @functools.wraps(fn)\n    def wrapper(*args, **kwargs):\n        return fn(*args, **kwargs) + 1\n    return wrapper\n": false,
+		"def f(fn):\n    @staticmethod\n    def inner():\n        return 1\n    return inner\n":                                                 true,
+		"def f(fn):\n    @a.staticmethod\n    def inner():\n        return 1\n    return inner\n":                                               false,
+		"def f(fn):\n    def inner():\n        return 1\n    return inner\n":                                                                    true,
+		"def f(fn):\n    async def inner():\n        return 1\n    return inner\n":                                                              true,
+		"def f(fn):\n    @deco\n    async def inner():\n        return 1\n    return inner\n":                                                   false,
+		"def f(fn):\n    def __new__(cls):\n        return 1\n    return __new__\n":                                                             false,
+		// A nested function's defaults count only when simple.
+		"def f(fn):\n    def inner(cb=print(1)):\n        return cb\n    return inner\n": false,
+		"def f(fn):\n    def inner(cb=1):\n        return cb\n    return inner\n":        true,
+		"def f(fn):\n    def inner(*, cb=g(1)):\n        return cb\n    return inner\n":  false,
+		"def f(fn):\n    def inner(*, cb='a'):\n        return cb\n    return inner\n":   true,
+		// dict(**kw) has no keyword to rename.
+		"return dict(**k)\n":    false,
+		"return dict(a=None)\n": true,
+		// Strings inside an f-string's replacement fields are walked as expressions.
+		`return f"{len('abc')}"` + "\n":      false,
+		`return f"{g('abc')}"` + "\n":        true,
+		`return f"{x}" f"{len('b')}"` + "\n": false,
 	}
 	var files []string
 	i := 0

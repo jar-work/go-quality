@@ -411,7 +411,7 @@ runs, in order:
 | `format` | Is the code formatted? | `ruff format --check` |
 | `lint` | Does ruff find problems? | `ruff check` with the project's ruff configuration, against a baseline |
 | `typecheck` | Does the code type-check? | mypy with the project's configuration on `source.include`, against a baseline |
-| `suppressions` | Where does the code switch the checks off? | `# type: ignore`, `# pyright: ignore`, `# noqa`, `# nosec`, `# pragma: no cover`, `# pragma: no mutate`, explicit `typing.Any` and `typing.cast`, against a baseline |
+| `suppressions` | Where does the code switch the checks off? | `# type: ignore`, `# pyright: ignore`, `# noqa`, `# nosec`, `# pragma: no cover`, `# pragma: no mutate`, `# mypy: ignore-errors` and `# mypy: disable-error-code`, explicit `typing.Any` and `typing.cast`, against a baseline |
 | `security` | Vulnerable dependencies? Unsafe code? Committed secrets? Unsafe Dockerfiles? | osv-scanner on the packages installed in the virtualenv, ruff's `S` (bandit) rules whatever the project selects, gitleaks, hadolint, trivy, GQ001 |
 | `test` | Do the tests pass? | pytest under coverage |
 | `coverage` | Do the tests run the lines that changed? | the share of the lines changed since `--diff <ref>` that ran, against `coverage.changed-lines` |
@@ -599,8 +599,9 @@ In a Python project:
 ## Quality gate
 - Before finishing, run `pyquality check --skip mutation --diff origin/main` from the project root. It must pass.
 - If lint, typecheck or suppressions report FIXED, or CRAP reports IMPROVED, run that check with `--update-baseline` and commit the baseline with your change.
-- Never add `# type: ignore`, `# noqa`, `# nosec`, `# pragma: no cover`, `Any` or `cast` to pass a check: type the value or fix the code.
+- Never add `# type: ignore`, `# noqa`, `# nosec`, `# pragma: no cover`, `# mypy: ignore-errors`, `Any` or `cast` to pass a check: type the value or fix the code.
 - Never add entries or raise values in `quality/*-baseline.txt`, and never lower thresholds in `.quality.yaml`.
+- Never loosen the ruff, mypy or coverage settings in `pyproject.toml` (ignores, excludes, omits) to pass a check.
 - Keep logic in plain functions and routes thin: mutmut does not mutate decorated functions.
 - If mutation testing reports SURVIVED or NO COVERAGE mutants in code you touched, write tests that kill them.
 - Never call mutmut directly: use `pyquality mutation --target <path> --diff <ref>`. It shares goquality's machine-wide lock; if it says it is waiting for the lock, wait.
