@@ -21,3 +21,8 @@ class Marked:
 
     def second(self):
         return 5
+
+
+class Ignored:  # pragma: no mutate block
+    def third(self):
+        return 6

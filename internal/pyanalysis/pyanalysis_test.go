@@ -88,7 +88,7 @@ func TestPackageInit(t *testing.T) {
 
 func TestPragmas(t *testing.T) {
 	fns := byName(t, analyzeTestdata(t, "app/pragmas.py").Files["app/pragmas.py"].Functions)
-	for name, pragma := range map[string]bool{"before": false, "after": true, "Late.method": false, "Marked.first": true, "Marked.second": true} {
+	for name, pragma := range map[string]bool{"before": false, "after": true, "Late.method": false, "Marked.first": true, "Marked.second": true, "Ignored.third": true} {
 		f := fns[name]
 		if f.Pragma != pragma || !f.Mutable || !f.MayMutate() || f.MustMutate() == pragma {
 			t.Errorf("%s = %+v", name, f)
@@ -157,6 +157,29 @@ func TestMutableHeuristics(t *testing.T) {
 		"for i in x:\n        break\n": true,
 		"match x:\n        case a:\n            pass\n        case b:\n            pass\n": true,
 		"match x:\n        case a:\n            pass\n":                                    false,
+		// mutmut mutates no f-string text, only the expressions in it.
+		`return f"a{x}"` + "\n":         false,
+		`return f"{x:.2f}"` + "\n":      false,
+		`return f"""{x}"""` + "\n":      false,
+		`return f"{g(x)}"` + "\n":       true,
+		`return f"{x + y}"` + "\n":      true,
+		`return f"{x:{w + 1}}"` + "\n":  true,
+		`return f"a{x}" "b"` + "\n":     true,
+		`return f"a{x}" """b"""` + "\n": false,
+		// split and rsplit swap only with two arguments or maxsplit.
+		"return s.split()\n":              false,
+		"return s.rsplit()\n":             false,
+		`return s.split(",", 1)` + "\n":   true,
+		"return s.split(maxsplit=None)\n": true,
+		"return s.split(None)\n":          false,
+		// Simple default values are mutated; others are not.
+		"def f(x=3):\n    return x\n":      true,
+		"def f(*, x='a'):\n    return x\n": true,
+		"def f(x=None):\n    return x\n":   false,
+		"def f(x=-1):\n    return x\n":     false,
+		"def f(x=g(1)):\n    return x\n":   false,
+		"def f(x=SOME):\n    return x\n":   false,
+		"def f(x=f'{a}'):\n    return x\n": false,
 	}
 	var files []string
 	i := 0
@@ -166,7 +189,11 @@ func TestMutableHeuristics(t *testing.T) {
 		name := "c" + string(rune('a'+i/26)) + string(rune('a'+i%26)) + ".py"
 		names[name] = body
 		files = append(files, name)
-		writeFile(t, dir, name, "def f(x, y=None, z=None, a=None, b=None, k=None):\n    "+body)
+		source := "def f(x, y=None, z=None, a=None, b=None, k=None):\n    " + body
+		if strings.HasPrefix(body, "def ") {
+			source = body
+		}
+		writeFile(t, dir, name, source)
 	}
 	r, err := Analyze(python(t), dir, files)
 	if err != nil {

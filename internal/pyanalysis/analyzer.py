@@ -36,8 +36,10 @@ ENUM_HOOKS = {"__init__", "_generate_next_value_"}
 NEVER_MUTATED_CALLS = {"len", "isinstance"}
 STRING_METHODS = {
     "lower", "upper", "lstrip", "rstrip", "find", "rfind", "ljust", "rjust", "index", "rindex",
-    "removeprefix", "removesuffix", "partition", "rpartition", "split", "rsplit",
+    "removeprefix", "removesuffix", "partition", "rpartition",
 }
+# split and rsplit swap only with two arguments or maxsplit= (operator_unsymmetrical_string_methods_swap).
+SPLIT_METHODS = {"split", "rsplit"}
 SWAPPED_BINOPS = (
     ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.LShift, ast.RShift,
     ast.BitAnd, ast.BitOr, ast.BitXor, ast.Pow,
@@ -104,6 +106,7 @@ class Imports:
 
 class FileAnalysis:
     def __init__(self, source, tree):
+        self.source = source
         self.lines = source.splitlines()
         self.tree = tree
         self.imports = Imports(tree)
@@ -155,6 +158,8 @@ class FileAnalysis:
             # it has mutants unknown.
             "pragma": skip == "" and key != "" and (
                 any(start <= line <= func.end_lineno for line in self.no_mutate_lines)
+                # "class C:  # pragma: no mutate block" leaves the whole class alone.
+                or (cls is not None and any(cls.lineno <= line < cls.body[0].lineno for line in self.no_mutate_lines))
                 or any((cls.lineno if cls is not None else 1) <= line <= func.end_lineno for line in self.no_mutate_blocks)
             ),
         })
@@ -198,13 +203,23 @@ class FileAnalysis:
     # -- mutmut's mutants
 
     def mutable(self, func):
-        """Whether mutmut creates at least one mutant in func's body, pragmas aside."""
+        """Whether mutmut creates at least one mutant in func's body or its simple default values,
+        pragmas aside."""
         stack = list(func.body)
         if stack and isinstance(stack[0], ast.Expr) and isinstance(stack[0].value, ast.Constant) and isinstance(stack[0].value.value, str):
             stack.pop(0)  # docstring
+        # mutmut mutates a default only when it is a name, a number or a string.
+        stack.extend(d for d in func.args.defaults + func.args.kw_defaults if isinstance(d, (ast.Constant, ast.Name)))
         while stack:
             node = stack.pop()
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in NEVER_MUTATED_CALLS:
+                continue
+            if isinstance(node, ast.JoinedStr):
+                # The text of an f-string is never mutated, only the expressions in it; an
+                # f-string implicitly concatenated with a plain string still has that string.
+                if self.plain_string_in(node):
+                    return True
+                stack.extend(v for v in node.values if isinstance(v, ast.FormattedValue))
                 continue
             if self.mutated(node):
                 return True
@@ -244,7 +259,25 @@ class FileAnalysis:
                 return True
             if isinstance(node.func, ast.Attribute) and node.func.attr in STRING_METHODS:
                 return True
+            if isinstance(node.func, ast.Attribute) and node.func.attr in SPLIT_METHODS:
+                return len(node.args) + len(node.keywords) == 2 or any(k.arg == "maxsplit" for k in node.keywords)
             return isinstance(node.func, ast.Name) and node.func.id == "dict" and bool(node.keywords)
+        return False
+
+    def plain_string_in(self, node):
+        """Whether the source of an f-string node holds a plain string literal (not triple-quoted)."""
+        segment = ast.get_source_segment(self.source, node) or ""
+        try:
+            tokens = list(tokenize.generate_tokens(io.StringIO(segment).readline))
+        except (tokenize.TokenError, SyntaxError):
+            return False
+        for tok in tokens:
+            if tok.type != tokenize.STRING:
+                continue  # Python 3.12 tokenizes f-strings as FSTRING_START ... FSTRING_END
+            prefix = tok.string[: len(tok.string) - len(tok.string.lstrip("rRbBuUfF"))]
+            body = tok.string[len(prefix):]
+            if "f" not in prefix.lower() and not body.startswith(('"""', "'''")):
+                return True
         return False
 
     def triple_quoted(self, node):
