@@ -268,13 +268,13 @@ runs, in order:
 | `mutation` | Would the tests catch a bug? | Stryker with its Vitest runner, per target, against that target's thresholds |
 
 ```
-go install github.com/jar-work/go-quality/cmd/tsquality@v1.1.0
+go install github.com/jar-work/go-quality/cmd/tsquality@v1.2.1
 ```
 
 It needs Node.js. The project needs Vitest and a coverage provider
 (`npm install --save-dev @vitest/coverage-v8@<vitest version>`), and, for mutation testing,
-Stryker as devDependencies (`npm install --save-dev @stryker-mutator/core@10.1.1
-@stryker-mutator/vitest-runner@10.1.1`): Stryker loads the project's own Vitest, so it cannot run
+Stryker as devDependencies (`npm install --save-dev @stryker-mutator/core@10.2.0
+@stryker-mutator/vitest-runner@10.2.0`): Stryker loads the project's own Vitest, so it cannot run
 from a cache the way the Go tools do. tsquality warns when Stryker's version is not the pinned one.
 osv-scanner runs with `go run`, pinned like the Go tools, so `go` must be on PATH as well.
 
@@ -343,7 +343,7 @@ tsquality mutation --target src/utils --diff origin/main
   covers are both listed, with file, line and replacement.
 - Without `mutation.typescript-checker`, mutants that would not type-check still run (Vitest does
   not type-check) and may survive. Turning it on discards them, at the cost of a slower run
-  (`npm install --save-dev @stryker-mutator/typescript-checker@10.1.1`).
+  (`npm install --save-dev @stryker-mutator/typescript-checker@10.2.0`).
 - Stryker works in `.stryker-tmp` in the project and removes it after a run: add it to
   `.gitignore`.
 

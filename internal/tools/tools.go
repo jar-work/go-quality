@@ -29,7 +29,7 @@ const (
 // when its version differs.
 const (
 	TypeScript   = "6.0.3"
-	Stryker      = "10.1.1"
+	Stryker      = "10.2.0"
 	StrykerCore  = "@stryker-mutator/core"
 	StrykerVites = "@stryker-mutator/vitest-runner"
 	StrykerTSC   = "@stryker-mutator/typescript-checker"
